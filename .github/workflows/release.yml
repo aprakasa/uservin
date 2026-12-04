@@ -186,7 +186,7 @@ jobs:
             ```bash
             wget https://github.com/${{ github.repository }}/releases/download/${{ needs.verify.outputs.version }}/uservin.sh
             wget https://github.com/${{ github.repository }}/releases/download/${{ needs.verify.outputs.version }}/uservin.sh.sha256
-            wget https://github.com/${{ github.repository }}/releases/download/${{ needs.verify.outputs.version }}/uservin.sh.sha256.sig
+            wget https://github.com/${{ github.repository }}/releases/download/${{ needs.verify.outputs.version }}/uservin.sh.sha256.bundle
 
             sha256sum -c uservin.sh.sha256
             chmod +x uservin.sh
