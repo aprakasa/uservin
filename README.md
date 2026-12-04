@@ -8,10 +8,9 @@
   <a href="https://opensource.org/licenses/MIT"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/bash-4.0%2B-blue.svg" alt="Bash 4.0+">
   <img src="https://img.shields.io/badge/platform-Ubuntu%2020.04%20%7C%2022.04%20%7C%2024.04-E95420.svg" alt="Platform">
-  <img src="https://img.shields.io/badge/tests-74%20passing-brightgreen.svg" alt="Tests">
+  <img src="https://img.shields.io/badge/tests-141%20passing-brightgreen.svg" alt="Tests">
   <a href="https://github.com/aprakasa/uservin/actions"><img src="https://github.com/aprakasa/uservin/workflows/PR%20Checks/badge.svg" alt="CI"></a>
-  <img src="https://img.shields.io/badge/OpenSSH-9.9p1-blue.svg" alt="OpenSSH 9.9p1">
-  <img src="https://img.shields.io/badge/post--quantum-ML--KEM%20%7C%20NTRU-purple.svg" alt="Post-Quantum">
+  <img src="https://img.shields.io/badge/post--quantum-sntrup761%20%7C%20ML--KEM%20optional-purple.svg" alt="Post-Quantum">
   <img src="https://img.shields.io/github/v/release/aprakasa/uservin?display_name=tag" alt="Release">
 </p>
 
@@ -19,7 +18,7 @@
 
 ## Why uservin?
 
-Setting up a new Ubuntu server involves the same repetitive steps: update packages, create users, harden SSH, configure the firewall, tune performance. **uservin** handles all of this with a single script — and goes further by upgrading OpenSSH to 9.9p1 with post-quantum key exchange algorithms.
+Setting up a new Ubuntu server involves the same repetitive steps: update packages, create users, harden SSH, configure the firewall, tune performance. **uservin** handles all of this with a single script — and puts post-quantum key exchange first in your SSH configuration, with optional ML-KEM.
 
 ## How It Works
 
@@ -28,9 +27,9 @@ flowchart TD
     A["<b>uservin</b><br/><i>Run with --config or wizard</i>"] --> B{Preflight Checks}
     B -->|"Ubuntu? Root? Disk? Network?"| C{Backup Config}
     C --> D["<b>System Setup</b><br/>Hostname · Timezone · apt upgrade<br/>Essential packages"]
-    D --> E{OpenSSH ≥ 9.7?}
-    E -->|Yes| F["<b>Security Hardening</b><br/>SSH config · UFW · fail2ban"]
-    E -->|No| G{apt has 9.7+?}
+    D --> E{ML-KEM requested<br/>and missing?}
+    E -->|No| F["<b>Security Hardening</b><br/>SSH config · UFW · fail2ban"]
+    E -->|Yes| G{apt has 9.9+?}
     G -->|Yes| F
     G -->|No| H{Pre-built .deb?}
     H -->|Download| F
@@ -57,8 +56,8 @@ flowchart TD
 ## Features
 
 - **One-Liner Install** — Single command setup from GitHub Releases
-- **Post-Quantum SSH** — ML-KEM (Kyber) and sntrup761x25519 key exchange via OpenSSH 9.9p1
-- **Pre-Built Binaries** — Downloads pre-compiled OpenSSH `.deb` from GitHub Releases, falls back to source compile
+- **Post-Quantum SSH** — sntrup761x25519 key exchange with Ubuntu's own OpenSSH (22.04, 24.04)
+- **Optional ML-KEM** — `enable_mlkem = true` installs OpenSSH 9.9p1 from a pre-built `.deb` or source
 - **Interactive Wizard** — Step-by-step configuration with sensible defaults
 - **Config File Support** — Non-interactive setup via INI config file
 - **SSH Hardening** — Key-only auth, custom port, disabled root login, strengthened ciphers
@@ -73,20 +72,24 @@ flowchart TD
 
 ## Post-Quantum SSH
 
-uservin upgrades OpenSSH to 9.9p1 on systems running OpenSSH < 9.7, enabling post-quantum key exchange algorithms:
+By default uservin keeps Ubuntu's OpenSSH, so security patches keep arriving through `apt`, and lists its post-quantum algorithms first:
 
-| Algorithm | Type | Standard |
-|-----------|------|----------|
-| `mlkem768x25519-sha256` | ML-KEM (Kyber) hybrid | FIPS 203 |
-| `sntrup761x25519-sha512` | NTRU hybrid | Classical |
+| Ubuntu | Default post-quantum key exchange |
+|--------|-----------------------------------|
+| 22.04, 24.04 | `sntrup761x25519-sha512@openssh.com` |
+| 20.04 | none (uservin warns you) |
 
-### Upgrade Strategy (3-tier fallback)
+`sntrup761x25519` is a hybrid with X25519, but it is not a NIST standard.
 
-1. **apt upgrade** — If the system repository already has OpenSSH 9.7+
-2. **Pre-built `.deb`** — Downloads a pre-compiled `.deb` from [GitHub Releases](https://github.com/aprakasa/uservin/releases/tag/openssh-9.9p1-ubuntu24.04) and extracts binaries via `dpkg-deb -x` (no package manager conflicts)
-3. **Source compile** — Downloads OpenSSH 9.9p1 source, verifies SHA256, compiles with `--prefix=/usr`, and installs binaries to system paths
+### Optional ML-KEM (FIPS 203)
 
-The pre-built `.deb` packages are built via [GitHub Actions](.github/workflows/build-openssh.yml) on Ubuntu 24.04 with all dependencies.
+Set `enable_mlkem = true` under `[ssh]`, or answer yes in the wizard, to get `mlkem768x25519-sha256`. If your OpenSSH lacks it, uservin installs a newer one:
+
+1. **apt** — if the system repository has OpenSSH 9.9+
+2. **Pre-built `.deb`** — from [GitHub Releases](https://github.com/aprakasa/uservin/releases/tag/openssh-9.9p1-ubuntu24.04), extracted with `dpkg-deb -x`
+3. **Source compile** — OpenSSH 9.9p1, SHA256 verified, built with `--prefix=/usr/local` and copied over the system binaries
+
+**Trade-off:** a build from step 2 or 3 is **not patched by `apt`**, and a later package upgrade may overwrite it. You are responsible for keeping it up to date.
 
 ### Verifying PQ Key Exchange
 
@@ -94,7 +97,8 @@ After setup, connect with verbose output to confirm:
 
 ```bash
 ssh -v -p <port> <user>@<host>
-# Look for: kex: algorithm: mlkem768x25519-sha256
+# Look for: kex: algorithm: sntrup761x25519-sha512@openssh.com
+# (mlkem768x25519-sha256 with enable_mlkem = true)
 ```
 
 ## What Gets Configured
@@ -106,7 +110,7 @@ ssh -v -p <port> <user>@<host>
 - Automatic security updates (unattended-upgrades)
 
 ### Security
-- OpenSSH upgrade with ML-KEM post-quantum key exchange (9.9p1)
+- Optional OpenSSH 9.9p1 for ML-KEM (off by default)
 - SSH hardening (custom port, disable root login, key-only auth, strong ciphers)
 - UFW firewall with port configuration
 - fail2ban intrusion prevention
@@ -193,6 +197,7 @@ ssh_key = ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI... user@example.com
 
 [ssh]
 port = 22
+enable_mlkem = false
 
 [updates]
 auto_updates = true
@@ -255,7 +260,7 @@ uservin/
 │   ├── performance.sh      # BBR, Zram, swap
 │   ├── background.sh       # Auto-background execution
 │   └── report.sh           # Setup orchestration, completion report
-├── tests/                  # Test suite (74 tests)
+├── tests/                  # Test suite (141 tests)
 ├── .github/workflows/      # CI/CD
 │   ├── build-openssh.yml   # Build pre-compiled OpenSSH .deb
 │   ├── pr-checks.yml       # PR validation
@@ -272,7 +277,7 @@ uservin/
 
 ```bash
 make build    # Bundle lib/ files into uservin.sh
-make test     # Run 74 tests
+make test     # Run 141 tests
 make lint     # Run shellcheck
 make clean    # Remove generated files
 ```

@@ -12,6 +12,7 @@ CONFIG_SSH_KEY=""
 CONFIG_ENABLE_AUTO_UPDATES=""
 CONFIG_ENABLE_SWAP=""
 CONFIG_ENABLE_ZRAM=""
+CONFIG_ENABLE_MLKEM=""
 
 # Get configuration value by key
 # Arguments:
@@ -45,6 +46,9 @@ get_config() {
             ;;
         enable_zram)
             echo "$CONFIG_ENABLE_ZRAM"
+            ;;
+        enable_mlkem)
+            echo "$CONFIG_ENABLE_MLKEM"
             ;;
         *)
             echo ""
@@ -149,6 +153,14 @@ run_wizard() {
     done
     log_success "SSH key configured"
     
+    # Post-quantum key exchange is on by default; ML-KEM needs a custom OpenSSH
+    log_info "ML-KEM replaces Ubuntu's OpenSSH with a build that apt will not patch"
+    if prompt_yesno "Enable ML-KEM (FIPS 203)?" "n"; then
+        CONFIG_ENABLE_MLKEM="true"
+    else
+        CONFIG_ENABLE_MLKEM="false"
+    fi
+    
     # Step 6: Automatic updates
     if prompt_yesno "Enable automatic security updates?" "y"; then
         CONFIG_ENABLE_AUTO_UPDATES="true"
@@ -207,6 +219,7 @@ run_wizard() {
     echo "  Username:           $CONFIG_USERNAME"
     echo "  SSH Port:           $CONFIG_SSH_PORT"
     echo "  SSH Key:            ${CONFIG_SSH_KEY:0:50}..."
+    echo "  ML-KEM:             $CONFIG_ENABLE_MLKEM"
     echo "  Auto Updates:       $CONFIG_ENABLE_AUTO_UPDATES"
     echo "  Zram:               $CONFIG_ENABLE_ZRAM"
     echo "  Swap:               $CONFIG_ENABLE_SWAP"
@@ -236,7 +249,7 @@ load_config_file() {
     
     # Parse the INI file
     local known_sections="system user ssh security updates performance"
-    local known_keys="system:hostname system:timezone user:username user:ssh_key ssh:port security:enable_ufw security:enable_fail2ban updates:auto_updates performance:enable_swap performance:swap_size performance:enable_zram performance:enable_bbr"
+    local known_keys="system:hostname system:timezone user:username user:ssh_key ssh:port ssh:enable_mlkem security:enable_ufw security:enable_fail2ban updates:auto_updates performance:enable_swap performance:swap_size performance:enable_zram performance:enable_bbr"
     local section=""
     local swap_explicit=false
     while IFS= read -r line || [[ -n "$line" ]]; do
@@ -286,6 +299,10 @@ load_config_file() {
                 "ssh:port")
                     CONFIG_SSH_PORT="$value"
                     log_info "  SSH Port: $value"
+                    ;;
+                "ssh:enable_mlkem")
+                    CONFIG_ENABLE_MLKEM="$value"
+                    log_info "  ML-KEM: $value"
                     ;;
                 "security:enable_ufw")
                     [[ "$value" == "true" ]] && log_info "  UFW: enabled"
@@ -345,6 +362,7 @@ load_config_file() {
     [[ -z "$CONFIG_ENABLE_AUTO_UPDATES" ]] && CONFIG_ENABLE_AUTO_UPDATES="true"
     [[ -z "$CONFIG_ENABLE_ZRAM" ]] && CONFIG_ENABLE_ZRAM="true"
     [[ -z "$CONFIG_ENABLE_SWAP" ]] && CONFIG_ENABLE_SWAP="true"
+    [[ -z "$CONFIG_ENABLE_MLKEM" ]] && CONFIG_ENABLE_MLKEM="false"
     
     # Validate config values
     if ! validate_hostname "$CONFIG_HOSTNAME"; then

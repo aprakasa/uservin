@@ -142,19 +142,22 @@ install_packages() {
 }
 
 upgrade_openssh() {
-    log_info "Checking OpenSSH version..."
-    
+    # Ubuntu's OpenSSH already does post-quantum key exchange (sntrup761) and
+    # gets security patches from apt, so replace it only on request
+    if [[ "$(get_config "enable_mlkem")" != "true" ]]; then
+        log_info "Keeping Ubuntu's OpenSSH (ML-KEM not requested)"
+        return 0
+    fi
+
+    if ssh -Q kex 2>/dev/null | grep -qxF mlkem768x25519-sha256; then
+        log_success "OpenSSH already supports ML-KEM"
+        return 0
+    fi
+
     local current_version
     current_version=$(ssh -V 2>&1 | grep -oP 'OpenSSH_\K[0-9]+\.[0-9]+' || echo "0.0")
     
-    log_info "Current OpenSSH version: $current_version"
-    
-    if [[ "$(printf '%s\n' "$current_version" "9.7" | sort -V | head -n1)" = "9.7" ]]; then
-        log_success "OpenSSH $current_version already has post-quantum support"
-        return 0
-    fi
-    
-    log_info "OpenSSH $current_version does not support post-quantum key exchange (requires 9.7+)"
+    log_info "OpenSSH $current_version does not support ML-KEM (requires 9.9+)"
     
     if [[ "$DRY_RUN" == "true" ]]; then
         echo -e "${YELLOW}[DRY-RUN]${NC} Would upgrade OpenSSH (apt, pre-built .deb, or source compile)"
@@ -166,9 +169,9 @@ upgrade_openssh() {
     apt_candidate=$(apt-cache policy openssh-server 2>/dev/null | grep Candidate | awk '{print $2}')
     available_version=$(echo "$apt_candidate" | sed 's/^[0-9]*://' | grep -oP '^[0-9]+\.[0-9]+' || echo "0.0")
     
-    if [[ "$(printf '%s\n' "$available_version" "$current_version" | sort -V | head -n1)" = "$available_version" ]] && [[ "$available_version" != "$current_version" ]] && [[ "$(printf '%s\n' "$available_version" "9.7" | sort -V | head -n1)" = "9.7" ]]; then
+    if [[ "$(printf '%s\n' "$available_version" "$current_version" | sort -V | head -n1)" = "$available_version" ]] && [[ "$available_version" != "$current_version" ]] && [[ "$(printf '%s\n' "$available_version" "9.9" | sort -V | head -n1)" = "9.9" ]]; then
         print_header "OpenSSH Upgrade (apt)"
-        log_info "Newer OpenSSH $available_version available in repos with PQ support, upgrading..."
+        log_info "Newer OpenSSH $available_version available in repos with ML-KEM support, upgrading..."
         
         if [[ -f /etc/ssh/sshd_config ]]; then
             backup_file /etc/ssh/sshd_config
@@ -184,7 +187,7 @@ upgrade_openssh() {
         return 0
     fi
     
-    log_info "Repository doesn't have OpenSSH 9.7+, trying pre-built package"
+    log_info "Repository doesn't have OpenSSH 9.9+, trying pre-built package"
 
     if [[ -f /etc/ssh/sshd_config ]]; then
         backup_file /etc/ssh/sshd_config
@@ -212,7 +215,7 @@ upgrade_openssh() {
         fi
     else
         log_warn "Failed to compile OpenSSH from source"
-        log_info "Post-quantum support will come through Ubuntu updates when available"
+        log_info "Continuing with Ubuntu's OpenSSH, without ML-KEM"
     fi
     
     return 0

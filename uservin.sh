@@ -934,6 +934,7 @@ CONFIG_SSH_KEY=""
 CONFIG_ENABLE_AUTO_UPDATES=""
 CONFIG_ENABLE_SWAP=""
 CONFIG_ENABLE_ZRAM=""
+CONFIG_ENABLE_MLKEM=""
 
 # Get configuration value by key
 # Arguments:
@@ -967,6 +968,9 @@ get_config() {
             ;;
         enable_zram)
             echo "$CONFIG_ENABLE_ZRAM"
+            ;;
+        enable_mlkem)
+            echo "$CONFIG_ENABLE_MLKEM"
             ;;
         *)
             echo ""
@@ -1071,6 +1075,14 @@ run_wizard() {
     done
     log_success "SSH key configured"
     
+    # Post-quantum key exchange is on by default; ML-KEM needs a custom OpenSSH
+    log_info "ML-KEM replaces Ubuntu's OpenSSH with a build that apt will not patch"
+    if prompt_yesno "Enable ML-KEM (FIPS 203)?" "n"; then
+        CONFIG_ENABLE_MLKEM="true"
+    else
+        CONFIG_ENABLE_MLKEM="false"
+    fi
+    
     # Step 6: Automatic updates
     if prompt_yesno "Enable automatic security updates?" "y"; then
         CONFIG_ENABLE_AUTO_UPDATES="true"
@@ -1129,6 +1141,7 @@ run_wizard() {
     echo "  Username:           $CONFIG_USERNAME"
     echo "  SSH Port:           $CONFIG_SSH_PORT"
     echo "  SSH Key:            ${CONFIG_SSH_KEY:0:50}..."
+    echo "  ML-KEM:             $CONFIG_ENABLE_MLKEM"
     echo "  Auto Updates:       $CONFIG_ENABLE_AUTO_UPDATES"
     echo "  Zram:               $CONFIG_ENABLE_ZRAM"
     echo "  Swap:               $CONFIG_ENABLE_SWAP"
@@ -1158,7 +1171,7 @@ load_config_file() {
     
     # Parse the INI file
     local known_sections="system user ssh security updates performance"
-    local known_keys="system:hostname system:timezone user:username user:ssh_key ssh:port security:enable_ufw security:enable_fail2ban updates:auto_updates performance:enable_swap performance:swap_size performance:enable_zram performance:enable_bbr"
+    local known_keys="system:hostname system:timezone user:username user:ssh_key ssh:port ssh:enable_mlkem security:enable_ufw security:enable_fail2ban updates:auto_updates performance:enable_swap performance:swap_size performance:enable_zram performance:enable_bbr"
     local section=""
     local swap_explicit=false
     while IFS= read -r line || [[ -n "$line" ]]; do
@@ -1208,6 +1221,10 @@ load_config_file() {
                 "ssh:port")
                     CONFIG_SSH_PORT="$value"
                     log_info "  SSH Port: $value"
+                    ;;
+                "ssh:enable_mlkem")
+                    CONFIG_ENABLE_MLKEM="$value"
+                    log_info "  ML-KEM: $value"
                     ;;
                 "security:enable_ufw")
                     [[ "$value" == "true" ]] && log_info "  UFW: enabled"
@@ -1267,6 +1284,7 @@ load_config_file() {
     [[ -z "$CONFIG_ENABLE_AUTO_UPDATES" ]] && CONFIG_ENABLE_AUTO_UPDATES="true"
     [[ -z "$CONFIG_ENABLE_ZRAM" ]] && CONFIG_ENABLE_ZRAM="true"
     [[ -z "$CONFIG_ENABLE_SWAP" ]] && CONFIG_ENABLE_SWAP="true"
+    [[ -z "$CONFIG_ENABLE_MLKEM" ]] && CONFIG_ENABLE_MLKEM="false"
     
     # Validate config values
     if ! validate_hostname "$CONFIG_HOSTNAME"; then
@@ -1439,19 +1457,22 @@ install_packages() {
 }
 
 upgrade_openssh() {
-    log_info "Checking OpenSSH version..."
-    
+    # Ubuntu's OpenSSH already does post-quantum key exchange (sntrup761) and
+    # gets security patches from apt, so replace it only on request
+    if [[ "$(get_config "enable_mlkem")" != "true" ]]; then
+        log_info "Keeping Ubuntu's OpenSSH (ML-KEM not requested)"
+        return 0
+    fi
+
+    if ssh -Q kex 2>/dev/null | grep -qxF mlkem768x25519-sha256; then
+        log_success "OpenSSH already supports ML-KEM"
+        return 0
+    fi
+
     local current_version
     current_version=$(ssh -V 2>&1 | grep -oP 'OpenSSH_\K[0-9]+\.[0-9]+' || echo "0.0")
     
-    log_info "Current OpenSSH version: $current_version"
-    
-    if [[ "$(printf '%s\n' "$current_version" "9.7" | sort -V | head -n1)" = "9.7" ]]; then
-        log_success "OpenSSH $current_version already has post-quantum support"
-        return 0
-    fi
-    
-    log_info "OpenSSH $current_version does not support post-quantum key exchange (requires 9.7+)"
+    log_info "OpenSSH $current_version does not support ML-KEM (requires 9.9+)"
     
     if [[ "$DRY_RUN" == "true" ]]; then
         echo -e "${YELLOW}[DRY-RUN]${NC} Would upgrade OpenSSH (apt, pre-built .deb, or source compile)"
@@ -1463,9 +1484,9 @@ upgrade_openssh() {
     apt_candidate=$(apt-cache policy openssh-server 2>/dev/null | grep Candidate | awk '{print $2}')
     available_version=$(echo "$apt_candidate" | sed 's/^[0-9]*://' | grep -oP '^[0-9]+\.[0-9]+' || echo "0.0")
     
-    if [[ "$(printf '%s\n' "$available_version" "$current_version" | sort -V | head -n1)" = "$available_version" ]] && [[ "$available_version" != "$current_version" ]] && [[ "$(printf '%s\n' "$available_version" "9.7" | sort -V | head -n1)" = "9.7" ]]; then
+    if [[ "$(printf '%s\n' "$available_version" "$current_version" | sort -V | head -n1)" = "$available_version" ]] && [[ "$available_version" != "$current_version" ]] && [[ "$(printf '%s\n' "$available_version" "9.9" | sort -V | head -n1)" = "9.9" ]]; then
         print_header "OpenSSH Upgrade (apt)"
-        log_info "Newer OpenSSH $available_version available in repos with PQ support, upgrading..."
+        log_info "Newer OpenSSH $available_version available in repos with ML-KEM support, upgrading..."
         
         if [[ -f /etc/ssh/sshd_config ]]; then
             backup_file /etc/ssh/sshd_config
@@ -1481,7 +1502,7 @@ upgrade_openssh() {
         return 0
     fi
     
-    log_info "Repository doesn't have OpenSSH 9.7+, trying pre-built package"
+    log_info "Repository doesn't have OpenSSH 9.9+, trying pre-built package"
 
     if [[ -f /etc/ssh/sshd_config ]]; then
         backup_file /etc/ssh/sshd_config
@@ -1509,7 +1530,7 @@ upgrade_openssh() {
         fi
     else
         log_warn "Failed to compile OpenSSH from source"
-        log_info "Post-quantum support will come through Ubuntu updates when available"
+        log_info "Continuing with Ubuntu's OpenSSH, without ML-KEM"
     fi
     
     return 0
@@ -1892,6 +1913,26 @@ disable_ssh_socket() {
     fi
 }
 
+# KexAlgorithms value: post-quantum first, using only names this OpenSSH lists.
+# Older releases know sntrup761 only with the @openssh.com suffix and reject
+# a config that has the unsuffixed name.
+build_kex_algorithms() {
+    local available algorithm pq=""
+    available=$(ssh -Q kex 2>/dev/null)
+    for algorithm in mlkem768x25519-sha256 sntrup761x25519-sha512 sntrup761x25519-sha512@openssh.com; do
+        if grep -qxF "$algorithm" <<< "$available"; then
+            pq+="$algorithm,"
+        fi
+    done
+    echo "${pq}curve25519-sha256@libssh.org,ecdh-sha2-nistp521,ecdh-sha2-nistp384,ecdh-sha2-nistp256,diffie-hellman-group-exchange-sha256"
+}
+
+# The post-quantum algorithm sshd offers first, empty if none
+active_pq_kex() {
+    sshd -T 2>/dev/null | awk '$1 == "kexalgorithms" {print $2}' |
+        tr ',' '\n' | grep -E -m1 '^(mlkem|sntrup)'
+}
+
 # Harden SSH configuration
 # Creates a hardened sshd_config with security best practices
 harden_ssh() {
@@ -1928,22 +1969,11 @@ harden_ssh() {
     # Backup original configuration
     protect_file "$sshd_config" || return 1
     
-    local kex_algorithms="curve25519-sha256@libssh.org,ecdh-sha2-nistp521,ecdh-sha2-nistp384,ecdh-sha2-nistp256,diffie-hellman-group-exchange-sha256"
-    local pq_algorithms=""
-    local available_kex
-    available_kex=$(ssh -Q kex 2>/dev/null)
-    if echo "$available_kex" | grep -q "mlkem768x25519-sha256"; then
-        pq_algorithms="mlkem768x25519-sha256"
-        log_verbose "ML-KEM post-quantum key exchange available"
-    else
-        log_verbose "ML-KEM not available, using classical key exchange only"
-    fi
-    if echo "$available_kex" | grep -q "sntrup761x25519-sha512"; then
-        pq_algorithms="${pq_algorithms:+$pq_algorithms,}sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com"
-        log_verbose "sntrup761 post-quantum key exchange available"
-    fi
-    if [[ -n "$pq_algorithms" ]]; then
-        kex_algorithms="$pq_algorithms,$kex_algorithms"
+    local kex_algorithms
+    kex_algorithms=$(build_kex_algorithms)
+    if [[ "$kex_algorithms" != mlkem* && "$kex_algorithms" != sntrup* ]]; then
+        log_warn "This OpenSSH has no post-quantum key exchange."
+        log_warn "Upgrade Ubuntu, or set enable_mlkem = true under [ssh]."
     fi
 
     # Create hardened configuration
@@ -2916,13 +2946,13 @@ show_completion() {
     echo "Configured Components:"
     echo "  ✓ System packages"
     echo "  ✓ Utilities"
-    local openssh_label="  ✓ OpenSSH upgrade"
-    if sshd -T -o "kexalgorithms=+mlkem768x25519-sha256" 2>/dev/null | grep -q "mlkem768x25519-sha256"; then
-        openssh_label="$openssh_label (post-quantum ML-KEM)"
-    elif sshd -Q kex 2>/dev/null | grep -q "mlkem768x25519-sha256"; then
-        openssh_label="$openssh_label (post-quantum ML-KEM)"
+    local pq_kex
+    pq_kex=$(active_pq_kex)
+    if [[ -n "$pq_kex" ]]; then
+        echo "  ✓ Post-quantum key exchange: $pq_kex"
+    else
+        echo "  ✗ Post-quantum key exchange: not active"
     fi
-    echo "$openssh_label"
     echo "  ✓ Firewall (UFW)"
     echo "  ✓ Fail2ban"
     echo "  ✓ SSH hardening"

@@ -54,13 +54,13 @@ show_completion() {
     echo "Configured Components:"
     echo "  ✓ System packages"
     echo "  ✓ Utilities"
-    local openssh_label="  ✓ OpenSSH upgrade"
-    if sshd -T -o "kexalgorithms=+mlkem768x25519-sha256" 2>/dev/null | grep -q "mlkem768x25519-sha256"; then
-        openssh_label="$openssh_label (post-quantum ML-KEM)"
-    elif sshd -Q kex 2>/dev/null | grep -q "mlkem768x25519-sha256"; then
-        openssh_label="$openssh_label (post-quantum ML-KEM)"
+    local pq_kex
+    pq_kex=$(active_pq_kex)
+    if [[ -n "$pq_kex" ]]; then
+        echo "  ✓ Post-quantum key exchange: $pq_kex"
+    else
+        echo "  ✗ Post-quantum key exchange: not active"
     fi
-    echo "$openssh_label"
     echo "  ✓ Firewall (UFW)"
     echo "  ✓ Fail2ban"
     echo "  ✓ SSH hardening"

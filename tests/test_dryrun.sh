@@ -34,6 +34,7 @@ stub_mutators() {
     CONFIG_ENABLE_AUTO_UPDATES="true"
     CONFIG_ENABLE_SWAP="true"
     CONFIG_ENABLE_ZRAM="true"
+    CONFIG_ENABLE_MLKEM="true"
 }
 
 # Run a function and fail if it touched anything or tried to write a system file

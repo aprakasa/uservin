@@ -21,6 +21,26 @@ disable_ssh_socket() {
     fi
 }
 
+# KexAlgorithms value: post-quantum first, using only names this OpenSSH lists.
+# Older releases know sntrup761 only with the @openssh.com suffix and reject
+# a config that has the unsuffixed name.
+build_kex_algorithms() {
+    local available algorithm pq=""
+    available=$(ssh -Q kex 2>/dev/null)
+    for algorithm in mlkem768x25519-sha256 sntrup761x25519-sha512 sntrup761x25519-sha512@openssh.com; do
+        if grep -qxF "$algorithm" <<< "$available"; then
+            pq+="$algorithm,"
+        fi
+    done
+    echo "${pq}curve25519-sha256@libssh.org,ecdh-sha2-nistp521,ecdh-sha2-nistp384,ecdh-sha2-nistp256,diffie-hellman-group-exchange-sha256"
+}
+
+# The post-quantum algorithm sshd offers first, empty if none
+active_pq_kex() {
+    sshd -T 2>/dev/null | awk '$1 == "kexalgorithms" {print $2}' |
+        tr ',' '\n' | grep -E -m1 '^(mlkem|sntrup)'
+}
+
 # Harden SSH configuration
 # Creates a hardened sshd_config with security best practices
 harden_ssh() {
@@ -57,22 +77,11 @@ harden_ssh() {
     # Backup original configuration
     protect_file "$sshd_config" || return 1
     
-    local kex_algorithms="curve25519-sha256@libssh.org,ecdh-sha2-nistp521,ecdh-sha2-nistp384,ecdh-sha2-nistp256,diffie-hellman-group-exchange-sha256"
-    local pq_algorithms=""
-    local available_kex
-    available_kex=$(ssh -Q kex 2>/dev/null)
-    if echo "$available_kex" | grep -q "mlkem768x25519-sha256"; then
-        pq_algorithms="mlkem768x25519-sha256"
-        log_verbose "ML-KEM post-quantum key exchange available"
-    else
-        log_verbose "ML-KEM not available, using classical key exchange only"
-    fi
-    if echo "$available_kex" | grep -q "sntrup761x25519-sha512"; then
-        pq_algorithms="${pq_algorithms:+$pq_algorithms,}sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com"
-        log_verbose "sntrup761 post-quantum key exchange available"
-    fi
-    if [[ -n "$pq_algorithms" ]]; then
-        kex_algorithms="$pq_algorithms,$kex_algorithms"
+    local kex_algorithms
+    kex_algorithms=$(build_kex_algorithms)
+    if [[ "$kex_algorithms" != mlkem* && "$kex_algorithms" != sntrup* ]]; then
+        log_warn "This OpenSSH has no post-quantum key exchange."
+        log_warn "Upgrade Ubuntu, or set enable_mlkem = true under [ssh]."
     fi
 
     # Create hardened configuration
