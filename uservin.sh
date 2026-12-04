@@ -9,7 +9,7 @@
 set -euo pipefail
 
 # Script version
-readonly SCRIPT_VERSION="1.0.2"
+readonly SCRIPT_VERSION="1.1.0"
 
 # Configuration file path (can be overridden with --config)
 CONFIG_FILE=""
@@ -22,6 +22,9 @@ DRY_RUN=false
 
 # Background execution flag
 NO_BACKGROUND=false
+
+# True when the script itself arrives on stdin
+PIPED_INSTALL=false
 
 # =========================================================
 # Bundled Library Files
@@ -359,6 +362,9 @@ set_run_paths() {
 update_status() {
     local status="$1"
     local message="${2:-}"
+    # A dry run leaves no status files behind
+    [[ "${DRY_RUN:-false}" == "true" ]] && return 0
+
     local timestamp
     timestamp=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
 
@@ -408,6 +414,8 @@ fork_to_background() {
 }
 
 should_auto_background() {
+    # Only config mode can run detached: the wizard needs the terminal
+    [[ -n "${CONFIG_FILE:-}" ]] && \
     [[ "$NO_BACKGROUND" != "true" ]] && [[ "$DRY_RUN" != "true" ]] && is_interactive_terminal
 }
 
@@ -497,6 +505,7 @@ show_status() {
 # Safety module variables
 BACKUP_DIR=""                    # Backup directory path
 BACKUP_FILES=()                  # Array of backed up files (format: "original|backup")
+CREATED_FILES=()                 # Files that did not exist before setup
 ROLLBACK_NEEDED=false            # Flag for rollback on error
 NONCRITICAL_DEPTH=0              # Depth counter for noncritical() wrapper
 
@@ -572,6 +581,68 @@ backup_file() {
     fi
 }
 
+# Call before writing a file, so that rollback can undo the write:
+# back it up if it exists, otherwise remember to remove it
+protect_file() {
+    local file="$1"
+
+    [[ "$DRY_RUN" == "true" ]] && return 0
+
+    if [[ -e "$file" ]]; then
+        backup_file "$file"
+        return
+    fi
+
+    # Already backed up or recorded means rollback knows what to do
+    local entry
+    for entry in "${BACKUP_FILES[@]}"; do
+        [[ "${entry%|*}" == "$file" ]] && return 0
+    done
+    CREATED_FILES+=("$file")
+}
+
+# Make running services pick up the restored files
+reload_restored_services() {
+    local ssh=false fail2ban=false firewall="" hostname_file=""
+    local entry original
+    for entry in "${BACKUP_FILES[@]}" "${CREATED_FILES[@]}"; do
+        original="${entry%|*}"
+        case "$original" in
+            */ssh/sshd_config) ssh=true ;;
+            */fail2ban/jail.local) fail2ban=true ;;
+            */ufw/ufw.conf) firewall="$original" ;;
+            */etc/hostname) hostname_file="$original" ;;
+        esac
+    done
+
+    if [[ -n "$hostname_file" && -f "$hostname_file" ]]; then
+        hostnamectl set-hostname "$(cat "$hostname_file")" ||
+            log_error "Failed to restore the hostname"
+    fi
+
+    # SSH goes first, so it is back on its old port before the firewall changes
+    if [[ "$ssh" == "true" ]]; then
+        if sshd -t; then
+            systemctl reload ssh || systemctl restart ssh ||
+                log_error "Failed to reload SSH with the restored configuration"
+        else
+            log_error "Restored sshd_config is invalid, SSH not reloaded"
+        fi
+    fi
+
+    if [[ -n "$firewall" ]]; then
+        if grep -q "^ENABLED=yes" "$firewall"; then
+            ufw reload || log_error "Failed to reload UFW"
+        else
+            ufw disable || log_error "Failed to disable UFW"
+        fi
+    fi
+
+    if [[ "$fail2ban" == "true" ]]; then
+        systemctl restart fail2ban || log_error "Failed to restart fail2ban"
+    fi
+}
+
 # Create a restore script in the backup directory
 create_restore_script() {
     if [[ -z "$BACKUP_DIR" ]] || [[ ! -d "$BACKUP_DIR" ]]; then
@@ -625,10 +696,15 @@ EOF
 
     # Add restore commands for each backed up file
     local entry
-    for entry in "${BACKUP_FILES[@]}"; do
+    local i
+    for ((i=${#BACKUP_FILES[@]}-1; i>=0; i--)); do
+        entry="${BACKUP_FILES[$i]}"
         local original="${entry%|*}"
         local backup="${entry#*|}"
-        echo "restore_file \"$original\" \"${backup#$BACKUP_DIR/}\"" >> "$restore_script"
+        printf 'restore_file %q %q\n' "$original" "$backup" >> "$restore_script"
+    done
+    for entry in "${CREATED_FILES[@]}"; do
+        printf 'rm -f -- %q\n' "$entry" >> "$restore_script"
     done
     
     # Add summary at the end
@@ -645,7 +721,7 @@ EOF
 
 # Rollback all changes from backup
 rollback_changes() {
-    if [[ ${#BACKUP_FILES[@]} -eq 0 ]]; then
+    if [[ ${#BACKUP_FILES[@]} -eq 0 && ${#CREATED_FILES[@]} -eq 0 ]]; then
         log_verbose "No files to rollback"
         return 0
     fi
@@ -672,17 +748,24 @@ rollback_changes() {
             
             if cp "$backup" "$original"; then
                 log_verbose "Restored: $original"
-                ((success_count++))
+                success_count=$((success_count + 1))
             else
                 log_error "Failed to restore: $original"
-                ((fail_count++))
+                fail_count=$((fail_count + 1))
             fi
         else
             log_warn "Backup not found: $backup"
-            ((fail_count++))
+            fail_count=$((fail_count + 1))
         fi
     done
     
+    local created
+    for created in "${CREATED_FILES[@]}"; do
+        rm -f -- "$created" || fail_count=$((fail_count + 1))
+    done
+
+    reload_restored_services
+
     log_info "Rollback complete: $success_count restored, $fail_count failed"
     
     if [[ $fail_count -gt 0 ]]; then
@@ -797,6 +880,7 @@ set_rollback_needed() {
 # Check if rollback is needed and perform it
 check_rollback() {
     if [[ "$ROLLBACK_NEEDED" == "true" ]]; then
+        ROLLBACK_NEEDED=false
         rollback_changes
     fi
 }
@@ -807,7 +891,7 @@ cleanup() {
     check_rollback
     
     # Create restore script if there are backups
-    if [[ ${#BACKUP_FILES[@]} -gt 0 ]] && [[ -n "$BACKUP_DIR" ]] && [[ -d "$BACKUP_DIR" ]]; then
+    if [[ $((${#BACKUP_FILES[@]} + ${#CREATED_FILES[@]})) -gt 0 ]] && [[ -n "$BACKUP_DIR" ]] && [[ -d "$BACKUP_DIR" ]]; then
         create_restore_script
     fi
     
@@ -850,6 +934,7 @@ CONFIG_SSH_KEY=""
 CONFIG_ENABLE_AUTO_UPDATES=""
 CONFIG_ENABLE_SWAP=""
 CONFIG_ENABLE_ZRAM=""
+CONFIG_ENABLE_MLKEM=""
 
 # Get configuration value by key
 # Arguments:
@@ -884,10 +969,25 @@ get_config() {
         enable_zram)
             echo "$CONFIG_ENABLE_ZRAM"
             ;;
+        enable_mlkem)
+            echo "$CONFIG_ENABLE_MLKEM"
+            ;;
         *)
             echo ""
             ;;
     esac
+}
+
+# Make prompts read from the terminal when stdin is not one, as in
+# 'wget -qO- .../uservin.sh | sudo bash' where stdin is the script itself
+attach_terminal_input() {
+    [[ -t 0 ]] && return 0
+
+    local tty="${TTY_DEVICE:-/dev/tty}"
+    if ! { : < "$tty"; } 2>/dev/null; then
+        return 1
+    fi
+    exec < "$tty"
 }
 
 # Show welcome banner with ASCII art and feature list
@@ -975,6 +1075,14 @@ run_wizard() {
     done
     log_success "SSH key configured"
     
+    # Post-quantum key exchange is on by default; ML-KEM needs a custom OpenSSH
+    log_info "ML-KEM replaces Ubuntu's OpenSSH with a build that apt will not patch"
+    if prompt_yesno "Enable ML-KEM (FIPS 203)?" "n"; then
+        CONFIG_ENABLE_MLKEM="true"
+    else
+        CONFIG_ENABLE_MLKEM="false"
+    fi
+    
     # Step 6: Automatic updates
     if prompt_yesno "Enable automatic security updates?" "y"; then
         CONFIG_ENABLE_AUTO_UPDATES="true"
@@ -1033,6 +1141,7 @@ run_wizard() {
     echo "  Username:           $CONFIG_USERNAME"
     echo "  SSH Port:           $CONFIG_SSH_PORT"
     echo "  SSH Key:            ${CONFIG_SSH_KEY:0:50}..."
+    echo "  ML-KEM:             $CONFIG_ENABLE_MLKEM"
     echo "  Auto Updates:       $CONFIG_ENABLE_AUTO_UPDATES"
     echo "  Zram:               $CONFIG_ENABLE_ZRAM"
     echo "  Swap:               $CONFIG_ENABLE_SWAP"
@@ -1062,8 +1171,9 @@ load_config_file() {
     
     # Parse the INI file
     local known_sections="system user ssh security updates performance"
-    local known_keys="system:hostname system:timezone user:username user:ssh_key ssh:port security:enable_ufw security:enable_fail2ban updates:auto_updates performance:swap_size performance:enable_zram performance:enable_bbr"
+    local known_keys="system:hostname system:timezone user:username user:ssh_key ssh:port ssh:enable_mlkem security:enable_ufw security:enable_fail2ban updates:auto_updates performance:enable_swap performance:swap_size performance:enable_zram performance:enable_bbr"
     local section=""
+    local swap_explicit=false
     while IFS= read -r line || [[ -n "$line" ]]; do
         # Strip inline comments (space + #) but preserve values containing #
         line=$(echo "$line" | sed 's/[[:space:]]#[^"]*$//')
@@ -1112,6 +1222,10 @@ load_config_file() {
                     CONFIG_SSH_PORT="$value"
                     log_info "  SSH Port: $value"
                     ;;
+                "ssh:enable_mlkem")
+                    CONFIG_ENABLE_MLKEM="$value"
+                    log_info "  ML-KEM: $value"
+                    ;;
                 "security:enable_ufw")
                     [[ "$value" == "true" ]] && log_info "  UFW: enabled"
                     ;;
@@ -1122,9 +1236,17 @@ load_config_file() {
                     CONFIG_ENABLE_AUTO_UPDATES="$value"
                     log_info "  Auto updates: $value"
                     ;;
+                "performance:enable_swap")
+                    CONFIG_ENABLE_SWAP="$value"
+                    swap_explicit=true
+                    log_info "  Swap: $value"
+                    ;;
                 "performance:swap_size")
-                    CONFIG_ENABLE_SWAP="true"
-                    log_info "  Swap: enabled"
+                    # Legacy key: implies swap unless enable_swap is given
+                    if [[ "$swap_explicit" != "true" ]]; then
+                        CONFIG_ENABLE_SWAP="true"
+                        log_info "  Swap: enabled"
+                    fi
                     ;;
                 "performance:enable_zram")
                     CONFIG_ENABLE_ZRAM="$value"
@@ -1162,6 +1284,7 @@ load_config_file() {
     [[ -z "$CONFIG_ENABLE_AUTO_UPDATES" ]] && CONFIG_ENABLE_AUTO_UPDATES="true"
     [[ -z "$CONFIG_ENABLE_ZRAM" ]] && CONFIG_ENABLE_ZRAM="true"
     [[ -z "$CONFIG_ENABLE_SWAP" ]] && CONFIG_ENABLE_SWAP="true"
+    [[ -z "$CONFIG_ENABLE_MLKEM" ]] && CONFIG_ENABLE_MLKEM="false"
     
     # Validate config values
     if ! validate_hostname "$CONFIG_HOSTNAME"; then
@@ -1222,6 +1345,11 @@ update_system() {
     print_header "System Update"
     
     # Set non-interactive mode for unattended operation
+    if [[ "$DRY_RUN" == "true" ]]; then
+        echo -e "${YELLOW}[DRY-RUN]${NC} Would set DNS resolvers, then update and upgrade system packages"
+        return 0
+    fi
+
     export DEBIAN_FRONTEND=noninteractive
 
     log_info "Configuring DNS resolvers..."
@@ -1329,28 +1457,36 @@ install_packages() {
 }
 
 upgrade_openssh() {
-    log_info "Checking OpenSSH version..."
-    
+    # Ubuntu's OpenSSH already does post-quantum key exchange (sntrup761) and
+    # gets security patches from apt, so replace it only on request
+    if [[ "$(get_config "enable_mlkem")" != "true" ]]; then
+        log_info "Keeping Ubuntu's OpenSSH (ML-KEM not requested)"
+        return 0
+    fi
+
+    if ssh -Q kex 2>/dev/null | grep -qxF mlkem768x25519-sha256; then
+        log_success "OpenSSH already supports ML-KEM"
+        return 0
+    fi
+
     local current_version
     current_version=$(ssh -V 2>&1 | grep -oP 'OpenSSH_\K[0-9]+\.[0-9]+' || echo "0.0")
     
-    log_info "Current OpenSSH version: $current_version"
+    log_info "OpenSSH $current_version does not support ML-KEM (requires 9.9+)"
     
-    if [[ "$(printf '%s\n' "$current_version" "9.7" | sort -V | head -n1)" = "9.7" ]]; then
-        log_success "OpenSSH $current_version already has post-quantum support"
+    if [[ "$DRY_RUN" == "true" ]]; then
+        echo -e "${YELLOW}[DRY-RUN]${NC} Would upgrade OpenSSH (apt, pre-built .deb, or source compile)"
         return 0
     fi
-    
-    log_info "OpenSSH $current_version does not support post-quantum key exchange (requires 9.7+)"
-    
+
     local available_version
     local apt_candidate
     apt_candidate=$(apt-cache policy openssh-server 2>/dev/null | grep Candidate | awk '{print $2}')
     available_version=$(echo "$apt_candidate" | sed 's/^[0-9]*://' | grep -oP '^[0-9]+\.[0-9]+' || echo "0.0")
     
-    if [[ "$(printf '%s\n' "$available_version" "$current_version" | sort -V | head -n1)" = "$available_version" ]] && [[ "$available_version" != "$current_version" ]] && [[ "$(printf '%s\n' "$available_version" "9.7" | sort -V | head -n1)" = "9.7" ]]; then
+    if [[ "$(printf '%s\n' "$available_version" "$current_version" | sort -V | head -n1)" = "$available_version" ]] && [[ "$available_version" != "$current_version" ]] && [[ "$(printf '%s\n' "$available_version" "9.9" | sort -V | head -n1)" = "9.9" ]]; then
         print_header "OpenSSH Upgrade (apt)"
-        log_info "Newer OpenSSH $available_version available in repos with PQ support, upgrading..."
+        log_info "Newer OpenSSH $available_version available in repos with ML-KEM support, upgrading..."
         
         if [[ -f /etc/ssh/sshd_config ]]; then
             backup_file /etc/ssh/sshd_config
@@ -1366,7 +1502,7 @@ upgrade_openssh() {
         return 0
     fi
     
-    log_info "Repository doesn't have OpenSSH 9.7+, trying pre-built package"
+    log_info "Repository doesn't have OpenSSH 9.9+, trying pre-built package"
 
     if [[ -f /etc/ssh/sshd_config ]]; then
         backup_file /etc/ssh/sshd_config
@@ -1394,7 +1530,7 @@ upgrade_openssh() {
         fi
     else
         log_warn "Failed to compile OpenSSH from source"
-        log_info "Post-quantum support will come through Ubuntu updates when available"
+        log_info "Continuing with Ubuntu's OpenSSH, without ML-KEM"
     fi
     
     return 0
@@ -1716,10 +1852,8 @@ set_hostname() {
     print_header "Hostname Configuration"
     
     # Backup /etc/hosts before modifying
-    if [[ -f "/etc/hosts" ]]; then
-        log_verbose "Backing up /etc/hosts..."
-        backup_file "/etc/hosts" || log_warn "Failed to backup /etc/hosts"
-    fi
+    protect_file /etc/hosts || return 1
+    protect_file /etc/hostname || return 1
     
     # Set hostname using hostnamectl
     if ! execute_cmd "hostnamectl set-hostname '$hostname'" "Setting hostname to $hostname"; then
@@ -1740,7 +1874,7 @@ set_hostname() {
     if [[ "$DRY_RUN" == "true" ]]; then
         echo -e "${YELLOW}[DRY-RUN]${NC} Would update /etc/hosts with hostname $hostname"
     else
-        cat > /etc/hosts << EOF
+        if ! cat > /etc/hosts << EOF
 127.0.0.1 localhost $hostname
 127.0.1.1 $hostname
 
@@ -1749,13 +1883,12 @@ set_hostname() {
 ff02::1 ip6-allnodes
 ff02::2 ip6-allrouters
 EOF
-        if [[ $? -eq 0 ]]; then
-            log_success "Hostname set to: $hostname"
-            log_verbose "Updated /etc/hosts with new hostname"
-        else
+        then
             log_error "Failed to update /etc/hosts"
             return 1
         fi
+        log_success "Hostname set to: $hostname"
+        log_verbose "Updated /etc/hosts with new hostname"
     fi
     return 0
 }
@@ -1768,7 +1901,7 @@ EOF
 # lib/security.sh - Security hardening functions
 #
 
-SCRIPT_DIR="$(dirname "${BASH_SOURCE[0]}")"
+SCRIPT_DIR="$(dirname "${BASH_SOURCE[0]:-$0}")"
 
 disable_ssh_socket() {
     if systemctl list-unit-files ssh.socket &>/dev/null; then
@@ -1778,6 +1911,26 @@ disable_ssh_socket() {
         execute_cmd "systemctl enable ssh" "Enabling ssh.service"
         log_verbose "Switched from ssh.socket to ssh.service"
     fi
+}
+
+# KexAlgorithms value: post-quantum first, using only names this OpenSSH lists.
+# Older releases know sntrup761 only with the @openssh.com suffix and reject
+# a config that has the unsuffixed name.
+build_kex_algorithms() {
+    local available algorithm pq=""
+    available=$(ssh -Q kex 2>/dev/null)
+    for algorithm in mlkem768x25519-sha256 sntrup761x25519-sha512 sntrup761x25519-sha512@openssh.com; do
+        if grep -qxF "$algorithm" <<< "$available"; then
+            pq+="$algorithm,"
+        fi
+    done
+    echo "${pq}curve25519-sha256@libssh.org,ecdh-sha2-nistp521,ecdh-sha2-nistp384,ecdh-sha2-nistp256,diffie-hellman-group-exchange-sha256"
+}
+
+# The post-quantum algorithm sshd offers first, empty if none
+active_pq_kex() {
+    sshd -T 2>/dev/null | awk '$1 == "kexalgorithms" {print $2}' |
+        tr ',' '\n' | grep -E -m1 '^(mlkem|sntrup)'
 }
 
 # Harden SSH configuration
@@ -1814,30 +1967,19 @@ harden_ssh() {
     local sshd_config="/etc/ssh/sshd_config"
     
     # Backup original configuration
-    backup_file "$sshd_config"
+    protect_file "$sshd_config" || return 1
     
-    local kex_algorithms="curve25519-sha256@libssh.org,ecdh-sha2-nistp521,ecdh-sha2-nistp384,ecdh-sha2-nistp256,diffie-hellman-group-exchange-sha256"
-    local pq_algorithms=""
-    local available_kex
-    available_kex=$(ssh -Q kex 2>/dev/null)
-    if echo "$available_kex" | grep -q "mlkem768x25519-sha256"; then
-        pq_algorithms="mlkem768x25519-sha256"
-        log_verbose "ML-KEM post-quantum key exchange available"
-    else
-        log_verbose "ML-KEM not available, using classical key exchange only"
-    fi
-    if echo "$available_kex" | grep -q "sntrup761x25519-sha512"; then
-        pq_algorithms="${pq_algorithms:+$pq_algorithms,}sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com"
-        log_verbose "sntrup761 post-quantum key exchange available"
-    fi
-    if [[ -n "$pq_algorithms" ]]; then
-        kex_algorithms="$pq_algorithms,$kex_algorithms"
+    local kex_algorithms
+    kex_algorithms=$(build_kex_algorithms)
+    if [[ "$kex_algorithms" != mlkem* && "$kex_algorithms" != sntrup* ]]; then
+        log_warn "This OpenSSH has no post-quantum key exchange."
+        log_warn "Upgrade Ubuntu, or set enable_mlkem = true under [ssh]."
     fi
 
     # Create hardened configuration
     log_verbose "Creating hardened sshd_config..."
     
-    cat > "$sshd_config" << EOF
+    cat > "$sshd_config" << EOF || return 1
 # Hardened SSH configuration generated by uservin
 # Original config backed up
 
@@ -1960,6 +2102,22 @@ EOF
     return 0
 }
 
+# Print every port SSH is reachable on right now, one per line
+get_current_ssh_ports() {
+    local ports
+    ports=$(
+        {
+            # Active session: "client_ip client_port server_ip server_port"
+            echo "${SSH_CONNECTION:-}" | awk '{print $4}'
+            sshd -T 2>/dev/null | awk '$1 == "port" {print $2}'
+            ss -tlnp 2>/dev/null | awk '/"sshd"/ {n = split($4, a, ":"); print a[n]}'
+            systemctl show ssh.socket -p Listen 2>/dev/null |
+                sed -n 's/.*[]:=]\([0-9][0-9]*\) (Stream).*/\1/p'
+        } | grep -E '^[0-9]+$' | sort -un
+    )
+    echo "${ports:-22}"
+}
+
 # Configure UFW firewall
 # Sets up UFW with secure defaults and SSH access
 configure_ufw() {
@@ -1988,24 +2146,45 @@ configure_ufw() {
         return 1
     fi
     
+    # Detect before touching anything: sshd has not moved to the new port yet
+    local current_ports
+    current_ports=$(get_current_ssh_ports)
+
+    # 'ufw reset' wipes these, so keep copies for rollback
+    local ufw_file
+    for ufw_file in /etc/default/ufw /etc/ufw/ufw.conf /etc/ufw/user.rules /etc/ufw/user6.rules; do
+        protect_file "$ufw_file" || return 1
+    done
+
     # Reset UFW to defaults (save existing rules first)
     log_verbose "Resetting UFW to defaults..."
     local ufw_backup_rules="/tmp/ufw-rules-backup.$(date +%s).rules"
     ufw status verbose > "$ufw_backup_rules" 2>/dev/null || true
-    echo "y" | ufw reset &>/dev/null
+    if ! echo "y" | ufw reset &>/dev/null; then
+        log_error "Failed to reset UFW"
+        return 1
+    fi
     
     # Set default policies
     log_verbose "Setting default policies..."
-    ufw default deny incoming &>/dev/null
-    ufw default allow outgoing &>/dev/null
+    ufw default deny incoming &>/dev/null || return 1
+    ufw default allow outgoing &>/dev/null || return 1
     
-    # Allow SSH port
-    log_verbose "Allowing SSH port $ssh_port..."
-    ufw allow "$ssh_port/tcp" comment "SSH access" &>/dev/null
-    
-    # Rate limit SSH to prevent brute force
-    log_verbose "Setting up SSH rate limiting..."
-    ufw limit "$ssh_port/tcp" comment "SSH rate limit" &>/dev/null
+    # Allow the new SSH port and keep the current ones open, rate limited.
+    # Enabling the firewall without these rules would lock the user out.
+    local port
+    for port in $(printf '%s\n' "$ssh_port" $current_ports | sort -un); do
+        log_verbose "Allowing SSH port $port..."
+        if ! ufw allow "$port/tcp" comment "SSH access" &>/dev/null; then
+            log_error "Failed to allow SSH port $port, leaving UFW disabled"
+            return 1
+        fi
+        ufw limit "$port/tcp" comment "SSH rate limit" &>/dev/null ||
+            log_warn "Failed to rate limit port $port"
+        if [[ "$port" != "$ssh_port" ]]; then
+            log_warn "Port $port stays open. After testing port $ssh_port, close it with: ufw delete limit $port/tcp"
+        fi
+    done
     
     # Enable logging
     log_verbose "Enabling UFW logging..."
@@ -2013,7 +2192,10 @@ configure_ufw() {
     
     # Enable UFW
     log_verbose "Enabling UFW..."
-    echo "y" | ufw enable &>/dev/null
+    if ! echo "y" | ufw enable &>/dev/null; then
+        log_error "Failed to enable UFW"
+        return 1
+    fi
     
     log_success "UFW firewall configured successfully"
     
@@ -2055,14 +2237,12 @@ configure_fail2ban() {
     local jail_local="/etc/fail2ban/jail.local"
     
     # Backup existing jail.local if it exists
-    if [[ -f "$jail_local" ]]; then
-        backup_file "$jail_local"
-    fi
+    protect_file "$jail_local" || return 1
     
     # Create jail.local configuration
     log_verbose "Creating Fail2ban configuration..."
     
-    cat > "$jail_local" << EOF
+    cat > "$jail_local" << EOF || return 1
 # Fail2ban configuration generated by uservin
 # See man jail.conf for more information
 
@@ -2143,6 +2323,11 @@ EOF
 configure_auto_updates() {
     log_info "Configuring automatic security updates..."
     
+    if [[ "$DRY_RUN" == "true" ]]; then
+        echo -e "${YELLOW}[DRY-RUN]${NC} Would configure unattended-upgrades for security updates"
+        return 0
+    fi
+
     local unattended_conf="/etc/apt/apt.conf.d/50unattended-upgrades"
     local auto_upgrades_conf="/etc/apt/apt.conf.d/20auto-upgrades"
     
@@ -2153,15 +2338,14 @@ configure_auto_updates() {
         
         # Create directory if needed
         mkdir -p "$(dirname "$unattended_conf")"
-    else
-        # Backup existing configuration
-        backup_file "$unattended_conf"
     fi
+    protect_file "$unattended_conf" || return 1
+    protect_file "$auto_upgrades_conf" || return 1
     
     # Create unattended-upgrades configuration
     log_verbose "Creating unattended-upgrades configuration..."
     
-    cat > "$unattended_conf" << 'EOF'
+    cat > "$unattended_conf" << 'EOF' || return 1
 // Unattended upgrades configuration generated by uservin
 // See man unattended-upgrades for more information
 
@@ -2201,7 +2385,7 @@ EOF
     # Create auto-upgrades configuration for periodic updates
     log_verbose "Creating auto-upgrades configuration..."
     
-    cat > "$auto_upgrades_conf" << 'EOF'
+    cat > "$auto_upgrades_conf" << 'EOF' || return 1
 // Auto-upgrades configuration generated by uservin
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Download-Upgradeable-Packages "1";
@@ -2240,7 +2424,7 @@ EOF
 # lib/user.sh - User management functions
 #
 
-SCRIPT_DIR="$(dirname "${BASH_SOURCE[0]}")"
+SCRIPT_DIR="$(dirname "${BASH_SOURCE[0]:-$0}")"
 
 # Create admin user with sudo privileges
 create_admin_user() {
@@ -2275,7 +2459,7 @@ create_admin_user() {
         # Add to groups even if user exists (in case they were removed)
         log_info "Ensuring user '$username' is in sudo and adm groups"
         if [[ "$DRY_RUN" == "false" ]]; then
-            usermod -aG sudo,adm "$username"
+            usermod -aG sudo,adm "$username" || return 1
         else
             echo -e "${YELLOW}[DRY-RUN]${NC} Would add '$username' to sudo and adm groups"
         fi
@@ -2301,13 +2485,13 @@ create_admin_user() {
     
     # Generate random password
     local password
-    password=$(openssl rand -base64 32)
+    password=$(openssl rand -base64 32) || return 1
     
     # Set password
-    echo "$username:$password" | chpasswd
+    echo "$username:$password" | chpasswd || return 1
     
     # Add to sudo and adm groups
-    usermod -aG sudo,adm "$username"
+    usermod -aG sudo,adm "$username" || return 1
     
     if [[ -w /dev/tty ]]; then
         cat > /dev/tty << CREDEND
@@ -2385,9 +2569,9 @@ setup_ssh_keys() {
     
     # Create .ssh directory if it doesn't exist
     if [[ ! -d "$ssh_dir" ]]; then
-        mkdir -p "$ssh_dir"
-        chmod 700 "$ssh_dir"
-        chown "$username:$username" "$ssh_dir"
+        mkdir -p "$ssh_dir" || return 1
+        chmod 700 "$ssh_dir" || return 1
+        chown "$username:$username" "$ssh_dir" || return 1
         log_verbose "Created .ssh directory: $ssh_dir"
     fi
     
@@ -2397,14 +2581,14 @@ setup_ssh_keys() {
     else
         # Ensure file ends with newline before appending
         if [[ -s "$auth_keys" ]] && [[ "$(tail -c1 "$auth_keys" | wc -l)" -eq 0 ]]; then
-            echo "" >> "$auth_keys"
+            echo "" >> "$auth_keys" || return 1
         fi
-        echo "$ssh_key" >> "$auth_keys"
+        echo "$ssh_key" >> "$auth_keys" || return 1
     fi
     
     # Set permissions
-    chmod 600 "$auth_keys"
-    chown "$username:$username" "$auth_keys"
+    chmod 600 "$auth_keys" || return 1
+    chown "$username:$username" "$auth_keys" || return 1
     
     # Count keys in authorized_keys
     local key_count
@@ -2423,7 +2607,7 @@ setup_ssh_keys() {
 # lib/performance.sh - Performance optimization functions
 #
 
-SCRIPT_DIR="$(dirname "${BASH_SOURCE[0]}")"
+SCRIPT_DIR="$(dirname "${BASH_SOURCE[0]:-$0}")"
 
 _CACHED_MEM_GB=""
 
@@ -2458,17 +2642,21 @@ optimize_performance() {
     
     log_verbose "Detected: $cpu_cores CPU cores, ${mem_gb}GB RAM, $disk_type"
     
-    # Backup sysctl.conf if it exists
-    if [[ -f /etc/sysctl.conf ]]; then
-        backup_file /etc/sysctl.conf
+    if [[ "$DRY_RUN" == "true" ]]; then
+        echo -e "${YELLOW}[DRY-RUN]${NC} Would write sysctl settings and file descriptor limits"
+        return 0
     fi
+
+    # Backup sysctl.conf if it exists
+    protect_file /etc/sysctl.conf || return 1
     
     # Create /etc/sysctl.d/99-uservin.conf with optimizations
     local sysctl_conf="/etc/sysctl.d/99-uservin.conf"
     
     log_verbose "Creating sysctl configuration..."
     
-    cat > "$sysctl_conf" << EOF
+    protect_file "$sysctl_conf" || return 1
+    cat > "$sysctl_conf" << EOF || return 1
 # uservin performance optimizations
 # Generated on $(date)
 
@@ -2516,24 +2704,18 @@ net.ipv4.conf.default.rp_filter = 1
 EOF
     
     # Apply sysctl settings
-    if [[ "$DRY_RUN" != "true" ]]; then
-        log_verbose "Applying sysctl settings..."
-        sysctl --system >/dev/null 2>&1 || true
-    else
-        log_verbose "[DRY-RUN] Would apply sysctl settings"
-    fi
+    log_verbose "Applying sysctl settings..."
+    sysctl --system >/dev/null 2>&1 || true
     
     # Backup and update limits.conf
-    if [[ -f /etc/security/limits.conf ]]; then
-        backup_file /etc/security/limits.conf
-    fi
+    protect_file /etc/security/limits.conf || return 1
     
     # Update limits.conf with nofile limits
     log_verbose "Setting file descriptor limits..."
     
     # Add limits if not already present
     if ! grep -q "^\* soft nofile" /etc/security/limits.conf 2>/dev/null; then
-        cat >> /etc/security/limits.conf << 'EOF'
+        cat >> /etc/security/limits.conf << 'EOF' || return 1
 
 # uservin: increase file descriptor limits
 * soft nofile 65535
@@ -2729,7 +2911,7 @@ EOF
 # lib/report.sh - Report generation functions
 #
 
-SCRIPT_DIR="$(dirname "${BASH_SOURCE[0]}")"
+SCRIPT_DIR="$(dirname "${BASH_SOURCE[0]:-$0}")"
 
 # Display completion report
 # Outputs: Formatted completion report with connection info, components, and next steps
@@ -2764,13 +2946,13 @@ show_completion() {
     echo "Configured Components:"
     echo "  ✓ System packages"
     echo "  ✓ Utilities"
-    local openssh_label="  ✓ OpenSSH upgrade"
-    if sshd -T -o "kexalgorithms=+mlkem768x25519-sha256" 2>/dev/null | grep -q "mlkem768x25519-sha256"; then
-        openssh_label="$openssh_label (post-quantum ML-KEM)"
-    elif sshd -Q kex 2>/dev/null | grep -q "mlkem768x25519-sha256"; then
-        openssh_label="$openssh_label (post-quantum ML-KEM)"
+    local pq_kex
+    pq_kex=$(active_pq_kex)
+    if [[ -n "$pq_kex" ]]; then
+        echo "  ✓ Post-quantum key exchange: $pq_kex"
+    else
+        echo "  ✗ Post-quantum key exchange: not active"
     fi
-    echo "$openssh_label"
     echo "  ✓ Firewall (UFW)"
     echo "  ✓ Fail2ban"
     echo "  ✓ SSH hardening"
@@ -2797,6 +2979,8 @@ show_completion() {
     echo "IMPORTANT WARNINGS:"
     echo "  • Root password login has been disabled"
     echo "  • Always test SSH connection before closing this session"
+    echo "  • If you changed the SSH port, the old one is still allowed in UFW."
+    echo "    Remove it after testing: sudo ufw delete limit <old-port>/tcp"
     echo ""
     
     # Show backup and restore information
@@ -2819,6 +3003,7 @@ show_completion() {
     
     # Save report to file
     local report_file="/root/uservin-report-$(date +%Y%m%d-%H%M%S).txt"
+    [[ "$DRY_RUN" == "true" ]] && report_file="/dev/null"
     {
         echo "uservin Installation Report"
         echo "Generated: $(date)"
@@ -2830,7 +3015,7 @@ show_completion() {
         echo "  SSH Command: ssh -p $ssh_port $username@$hostname"
     } > "$report_file"
     
-    echo "Report saved to: $report_file"
+    [[ "$DRY_RUN" != "true" ]] && echo "Report saved to: $report_file"
     echo ""
     
     # Final security reminders
@@ -3059,7 +3244,7 @@ Examples:
     $(basename "$0") --config my.cfg    # Use custom config
 
 Background Execution:
-  When run interactively, uservin automatically backgrounds itself.
+  When run interactively with --config, uservin backgrounds itself.
   Progress is logged to /var/log/uservin/ and can be monitored with:
     tail -f /var/log/uservin/uservin-*.log
 
@@ -3170,6 +3355,14 @@ main() {
         exit 1
     fi
     
+    # Piped install: stdin carries the script, so prompt on the terminal
+    if [[ "$PIPED_INSTALL" == "true" ]] && ! attach_terminal_input; then
+        if [[ -z "$CONFIG_FILE" ]]; then
+            log_error "No terminal for the wizard. Use --config FILE instead."
+            exit 1
+        fi
+    fi
+    
     # Show welcome
     show_welcome
     
@@ -3197,6 +3390,10 @@ main() {
 }
 
 # Run main function if executed directly
-if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
-    main "$@"
+# BASH_SOURCE is empty when piped. 'exit' stops bash from reading further
+# commands from stdin, which main may have pointed at the terminal.
+if [[ "${BASH_SOURCE[0]:-$0}" == "${0}" ]]; then
+    # Must be checked here: inside a function BASH_SOURCE[0] is never empty
+    [[ -z "${BASH_SOURCE[0]:-}" ]] && PIPED_INSTALL=true
+    main "$@"; exit
 fi

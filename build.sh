@@ -63,6 +63,9 @@ DRY_RUN=false
 # Background execution flag
 NO_BACKGROUND=false
 
+# True when the script itself arrives on stdin
+PIPED_INSTALL=false
+
 HEADER
 
 # Function to process a library file - remove shebangs and source statements
@@ -211,7 +214,7 @@ Examples:
     $(basename "$0") --config my.cfg    # Use custom config
 
 Background Execution:
-  When run interactively, uservin automatically backgrounds itself.
+  When run interactively with --config, uservin backgrounds itself.
   Progress is logged to /var/log/uservin/ and can be monitored with:
     tail -f /var/log/uservin/uservin-*.log
 
@@ -322,6 +325,14 @@ main() {
         exit 1
     fi
     
+    # Piped install: stdin carries the script, so prompt on the terminal
+    if [[ "$PIPED_INSTALL" == "true" ]] && ! attach_terminal_input; then
+        if [[ -z "$CONFIG_FILE" ]]; then
+            log_error "No terminal for the wizard. Use --config FILE instead."
+            exit 1
+        fi
+    fi
+    
     # Show welcome
     show_welcome
     
@@ -349,8 +360,12 @@ main() {
 }
 
 # Run main function if executed directly
-if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
-    main "$@"
+# BASH_SOURCE is empty when piped. 'exit' stops bash from reading further
+# commands from stdin, which main may have pointed at the terminal.
+if [[ "${BASH_SOURCE[0]:-$0}" == "${0}" ]]; then
+    # Must be checked here: inside a function BASH_SOURCE[0] is never empty
+    [[ -z "${BASH_SOURCE[0]:-}" ]] && PIPED_INSTALL=true
+    main "$@"; exit
 fi
 MAIN
 

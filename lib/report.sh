@@ -3,7 +3,7 @@
 # lib/report.sh - Report generation functions
 #
 
-SCRIPT_DIR="$(dirname "${BASH_SOURCE[0]}")"
+SCRIPT_DIR="$(dirname "${BASH_SOURCE[0]:-$0}")"
 # shellcheck source=/dev/null
 source "$SCRIPT_DIR/utils.sh"
 # shellcheck source=/dev/null
@@ -54,13 +54,13 @@ show_completion() {
     echo "Configured Components:"
     echo "  ✓ System packages"
     echo "  ✓ Utilities"
-    local openssh_label="  ✓ OpenSSH upgrade"
-    if sshd -T -o "kexalgorithms=+mlkem768x25519-sha256" 2>/dev/null | grep -q "mlkem768x25519-sha256"; then
-        openssh_label="$openssh_label (post-quantum ML-KEM)"
-    elif sshd -Q kex 2>/dev/null | grep -q "mlkem768x25519-sha256"; then
-        openssh_label="$openssh_label (post-quantum ML-KEM)"
+    local pq_kex
+    pq_kex=$(active_pq_kex)
+    if [[ -n "$pq_kex" ]]; then
+        echo "  ✓ Post-quantum key exchange: $pq_kex"
+    else
+        echo "  ✗ Post-quantum key exchange: not active"
     fi
-    echo "$openssh_label"
     echo "  ✓ Firewall (UFW)"
     echo "  ✓ Fail2ban"
     echo "  ✓ SSH hardening"
@@ -87,6 +87,8 @@ show_completion() {
     echo "IMPORTANT WARNINGS:"
     echo "  • Root password login has been disabled"
     echo "  • Always test SSH connection before closing this session"
+    echo "  • If you changed the SSH port, the old one is still allowed in UFW."
+    echo "    Remove it after testing: sudo ufw delete limit <old-port>/tcp"
     echo ""
     
     # Show backup and restore information
@@ -109,6 +111,7 @@ show_completion() {
     
     # Save report to file
     local report_file="/root/uservin-report-$(date +%Y%m%d-%H%M%S).txt"
+    [[ "$DRY_RUN" == "true" ]] && report_file="/dev/null"
     {
         echo "uservin Installation Report"
         echo "Generated: $(date)"
@@ -120,7 +123,7 @@ show_completion() {
         echo "  SSH Command: ssh -p $ssh_port $username@$hostname"
     } > "$report_file"
     
-    echo "Report saved to: $report_file"
+    [[ "$DRY_RUN" != "true" ]] && echo "Report saved to: $report_file"
     echo ""
     
     # Final security reminders

@@ -3,7 +3,7 @@
 # lib/user.sh - User management functions
 #
 
-SCRIPT_DIR="$(dirname "${BASH_SOURCE[0]}")"
+SCRIPT_DIR="$(dirname "${BASH_SOURCE[0]:-$0}")"
 # shellcheck source=/dev/null
 source "$SCRIPT_DIR/utils.sh"
 # shellcheck source=/dev/null
@@ -42,7 +42,7 @@ create_admin_user() {
         # Add to groups even if user exists (in case they were removed)
         log_info "Ensuring user '$username' is in sudo and adm groups"
         if [[ "$DRY_RUN" == "false" ]]; then
-            usermod -aG sudo,adm "$username"
+            usermod -aG sudo,adm "$username" || return 1
         else
             echo -e "${YELLOW}[DRY-RUN]${NC} Would add '$username' to sudo and adm groups"
         fi
@@ -68,13 +68,13 @@ create_admin_user() {
     
     # Generate random password
     local password
-    password=$(openssl rand -base64 32)
+    password=$(openssl rand -base64 32) || return 1
     
     # Set password
-    echo "$username:$password" | chpasswd
+    echo "$username:$password" | chpasswd || return 1
     
     # Add to sudo and adm groups
-    usermod -aG sudo,adm "$username"
+    usermod -aG sudo,adm "$username" || return 1
     
     if [[ -w /dev/tty ]]; then
         cat > /dev/tty << CREDEND
@@ -152,9 +152,9 @@ setup_ssh_keys() {
     
     # Create .ssh directory if it doesn't exist
     if [[ ! -d "$ssh_dir" ]]; then
-        mkdir -p "$ssh_dir"
-        chmod 700 "$ssh_dir"
-        chown "$username:$username" "$ssh_dir"
+        mkdir -p "$ssh_dir" || return 1
+        chmod 700 "$ssh_dir" || return 1
+        chown "$username:$username" "$ssh_dir" || return 1
         log_verbose "Created .ssh directory: $ssh_dir"
     fi
     
@@ -164,14 +164,14 @@ setup_ssh_keys() {
     else
         # Ensure file ends with newline before appending
         if [[ -s "$auth_keys" ]] && [[ "$(tail -c1 "$auth_keys" | wc -l)" -eq 0 ]]; then
-            echo "" >> "$auth_keys"
+            echo "" >> "$auth_keys" || return 1
         fi
-        echo "$ssh_key" >> "$auth_keys"
+        echo "$ssh_key" >> "$auth_keys" || return 1
     fi
     
     # Set permissions
-    chmod 600 "$auth_keys"
-    chown "$username:$username" "$auth_keys"
+    chmod 600 "$auth_keys" || return 1
+    chown "$username:$username" "$auth_keys" || return 1
     
     # Count keys in authorized_keys
     local key_count

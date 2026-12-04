@@ -30,6 +30,11 @@ update_system() {
     print_header "System Update"
     
     # Set non-interactive mode for unattended operation
+    if [[ "$DRY_RUN" == "true" ]]; then
+        echo -e "${YELLOW}[DRY-RUN]${NC} Would set DNS resolvers, then update and upgrade system packages"
+        return 0
+    fi
+
     export DEBIAN_FRONTEND=noninteractive
 
     log_info "Configuring DNS resolvers..."
@@ -137,28 +142,36 @@ install_packages() {
 }
 
 upgrade_openssh() {
-    log_info "Checking OpenSSH version..."
-    
+    # Ubuntu's OpenSSH already does post-quantum key exchange (sntrup761) and
+    # gets security patches from apt, so replace it only on request
+    if [[ "$(get_config "enable_mlkem")" != "true" ]]; then
+        log_info "Keeping Ubuntu's OpenSSH (ML-KEM not requested)"
+        return 0
+    fi
+
+    if ssh -Q kex 2>/dev/null | grep -qxF mlkem768x25519-sha256; then
+        log_success "OpenSSH already supports ML-KEM"
+        return 0
+    fi
+
     local current_version
     current_version=$(ssh -V 2>&1 | grep -oP 'OpenSSH_\K[0-9]+\.[0-9]+' || echo "0.0")
     
-    log_info "Current OpenSSH version: $current_version"
+    log_info "OpenSSH $current_version does not support ML-KEM (requires 9.9+)"
     
-    if [[ "$(printf '%s\n' "$current_version" "9.7" | sort -V | head -n1)" = "9.7" ]]; then
-        log_success "OpenSSH $current_version already has post-quantum support"
+    if [[ "$DRY_RUN" == "true" ]]; then
+        echo -e "${YELLOW}[DRY-RUN]${NC} Would upgrade OpenSSH (apt, pre-built .deb, or source compile)"
         return 0
     fi
-    
-    log_info "OpenSSH $current_version does not support post-quantum key exchange (requires 9.7+)"
-    
+
     local available_version
     local apt_candidate
     apt_candidate=$(apt-cache policy openssh-server 2>/dev/null | grep Candidate | awk '{print $2}')
     available_version=$(echo "$apt_candidate" | sed 's/^[0-9]*://' | grep -oP '^[0-9]+\.[0-9]+' || echo "0.0")
     
-    if [[ "$(printf '%s\n' "$available_version" "$current_version" | sort -V | head -n1)" = "$available_version" ]] && [[ "$available_version" != "$current_version" ]] && [[ "$(printf '%s\n' "$available_version" "9.7" | sort -V | head -n1)" = "9.7" ]]; then
+    if [[ "$(printf '%s\n' "$available_version" "$current_version" | sort -V | head -n1)" = "$available_version" ]] && [[ "$available_version" != "$current_version" ]] && [[ "$(printf '%s\n' "$available_version" "9.9" | sort -V | head -n1)" = "9.9" ]]; then
         print_header "OpenSSH Upgrade (apt)"
-        log_info "Newer OpenSSH $available_version available in repos with PQ support, upgrading..."
+        log_info "Newer OpenSSH $available_version available in repos with ML-KEM support, upgrading..."
         
         if [[ -f /etc/ssh/sshd_config ]]; then
             backup_file /etc/ssh/sshd_config
@@ -174,7 +187,7 @@ upgrade_openssh() {
         return 0
     fi
     
-    log_info "Repository doesn't have OpenSSH 9.7+, trying pre-built package"
+    log_info "Repository doesn't have OpenSSH 9.9+, trying pre-built package"
 
     if [[ -f /etc/ssh/sshd_config ]]; then
         backup_file /etc/ssh/sshd_config
@@ -202,7 +215,7 @@ upgrade_openssh() {
         fi
     else
         log_warn "Failed to compile OpenSSH from source"
-        log_info "Post-quantum support will come through Ubuntu updates when available"
+        log_info "Continuing with Ubuntu's OpenSSH, without ML-KEM"
     fi
     
     return 0
@@ -524,10 +537,8 @@ set_hostname() {
     print_header "Hostname Configuration"
     
     # Backup /etc/hosts before modifying
-    if [[ -f "/etc/hosts" ]]; then
-        log_verbose "Backing up /etc/hosts..."
-        backup_file "/etc/hosts" || log_warn "Failed to backup /etc/hosts"
-    fi
+    protect_file /etc/hosts || return 1
+    protect_file /etc/hostname || return 1
     
     # Set hostname using hostnamectl
     if ! execute_cmd "hostnamectl set-hostname '$hostname'" "Setting hostname to $hostname"; then
@@ -548,7 +559,7 @@ set_hostname() {
     if [[ "$DRY_RUN" == "true" ]]; then
         echo -e "${YELLOW}[DRY-RUN]${NC} Would update /etc/hosts with hostname $hostname"
     else
-        cat > /etc/hosts << EOF
+        if ! cat > /etc/hosts << EOF
 127.0.0.1 localhost $hostname
 127.0.1.1 $hostname
 
@@ -557,13 +568,12 @@ set_hostname() {
 ff02::1 ip6-allnodes
 ff02::2 ip6-allrouters
 EOF
-        if [[ $? -eq 0 ]]; then
-            log_success "Hostname set to: $hostname"
-            log_verbose "Updated /etc/hosts with new hostname"
-        else
+        then
             log_error "Failed to update /etc/hosts"
             return 1
         fi
+        log_success "Hostname set to: $hostname"
+        log_verbose "Updated /etc/hosts with new hostname"
     fi
     return 0
 }

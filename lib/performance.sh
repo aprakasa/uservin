@@ -3,7 +3,7 @@
 # lib/performance.sh - Performance optimization functions
 #
 
-SCRIPT_DIR="$(dirname "${BASH_SOURCE[0]}")"
+SCRIPT_DIR="$(dirname "${BASH_SOURCE[0]:-$0}")"
 # shellcheck source=/dev/null
 source "$SCRIPT_DIR/utils.sh"
 # shellcheck source=/dev/null
@@ -44,17 +44,21 @@ optimize_performance() {
     
     log_verbose "Detected: $cpu_cores CPU cores, ${mem_gb}GB RAM, $disk_type"
     
-    # Backup sysctl.conf if it exists
-    if [[ -f /etc/sysctl.conf ]]; then
-        backup_file /etc/sysctl.conf
+    if [[ "$DRY_RUN" == "true" ]]; then
+        echo -e "${YELLOW}[DRY-RUN]${NC} Would write sysctl settings and file descriptor limits"
+        return 0
     fi
+
+    # Backup sysctl.conf if it exists
+    protect_file /etc/sysctl.conf || return 1
     
     # Create /etc/sysctl.d/99-uservin.conf with optimizations
     local sysctl_conf="/etc/sysctl.d/99-uservin.conf"
     
     log_verbose "Creating sysctl configuration..."
     
-    cat > "$sysctl_conf" << EOF
+    protect_file "$sysctl_conf" || return 1
+    cat > "$sysctl_conf" << EOF || return 1
 # uservin performance optimizations
 # Generated on $(date)
 
@@ -102,24 +106,18 @@ net.ipv4.conf.default.rp_filter = 1
 EOF
     
     # Apply sysctl settings
-    if [[ "$DRY_RUN" != "true" ]]; then
-        log_verbose "Applying sysctl settings..."
-        sysctl --system >/dev/null 2>&1 || true
-    else
-        log_verbose "[DRY-RUN] Would apply sysctl settings"
-    fi
+    log_verbose "Applying sysctl settings..."
+    sysctl --system >/dev/null 2>&1 || true
     
     # Backup and update limits.conf
-    if [[ -f /etc/security/limits.conf ]]; then
-        backup_file /etc/security/limits.conf
-    fi
+    protect_file /etc/security/limits.conf || return 1
     
     # Update limits.conf with nofile limits
     log_verbose "Setting file descriptor limits..."
     
     # Add limits if not already present
     if ! grep -q "^\* soft nofile" /etc/security/limits.conf 2>/dev/null; then
-        cat >> /etc/security/limits.conf << 'EOF'
+        cat >> /etc/security/limits.conf << 'EOF' || return 1
 
 # uservin: increase file descriptor limits
 * soft nofile 65535

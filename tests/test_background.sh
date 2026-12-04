@@ -111,7 +111,24 @@ test_should_auto_background_flags() {
     local saved_no_background="$NO_BACKGROUND"
     DRY_RUN=false
     NO_BACKGROUND=false
+    CONFIG_FILE="config.ini"
     assert_equals "$(is_interactive_terminal && echo yes || echo no)" "$(should_auto_background && echo yes || echo no)" "should_auto_background should match is_interactive_terminal when flags are clear"
     DRY_RUN="$saved_dry_run"
     NO_BACKGROUND="$saved_no_background"
+}
+
+test_should_auto_background_wizard_stays_in_foreground() {
+    DRY_RUN=false
+    NO_BACKGROUND=false
+    CONFIG_FILE=""
+    is_interactive_terminal() { return 0; }
+    assert_false "should_auto_background" "the wizard needs the terminal" || return 1
+}
+
+test_should_auto_background_with_config() {
+    DRY_RUN=false
+    NO_BACKGROUND=false
+    CONFIG_FILE="config.ini"
+    is_interactive_terminal() { return 0; }
+    assert_true "should_auto_background" "config mode should background" || return 1
 }
