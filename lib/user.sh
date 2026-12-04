@@ -9,6 +9,16 @@ source "$SCRIPT_DIR/utils.sh"
 # shellcheck source=/dev/null
 source "$SCRIPT_DIR/wizard.sh"
 
+# Print the one-time credentials box
+show_credentials() {
+    local rule="━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+    echo -e "\n${YELLOW}${rule}"
+    echo "  USER CREDENTIALS - SAVE THIS!"
+    echo "$rule"
+    printf '  Username: %s\n  Password: %s\n' "$1" "$2"
+    echo -e "${rule}${NC}\n"
+}
+
 # Create admin user with sudo privileges
 create_admin_user() {
     local username
@@ -76,24 +86,12 @@ create_admin_user() {
     # Add to sudo and adm groups
     usermod -aG sudo,adm "$username" || return 1
     
-    if [[ -w /dev/tty ]]; then
-        cat > /dev/tty << CREDEND
-${YELLOW}
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  USER CREDENTIALS - SAVE THIS!
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  Username: $username
-  Password: $password
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-${NC}
-CREDEND
+    # Straight to the terminal so the password never reaches the log.
+    # Opening it is the test: /dev/tty looks writable even without a terminal.
+    if { : > /dev/tty; } 2>/dev/null; then
+        show_credentials "$username" "$password" > /dev/tty
     else
-        echo -e "\n${YELLOW}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}" >&2
-        echo -e "${YELLOW}  USER CREDENTIALS - SAVE THIS!${NC}" >&2
-        echo -e "${YELLOW}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}" >&2
-        echo -e "${YELLOW}  Username: $username${NC}" >&2
-        echo -e "${YELLOW}  Password: $password${NC}" >&2
-        echo -e "${YELLOW}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}\n" >&2
+        show_credentials "$username" "$password" >&2
     fi
 
     if [[ -n "$LOG_FILE" ]]; then

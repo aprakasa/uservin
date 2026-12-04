@@ -119,11 +119,11 @@ install_packages() {
     local all_packages="$core_packages $security_packages $auto_update_packages $util_packages"
     
     # Check if zram-tools is available (Ubuntu 22.04+)
-    if apt-cache show zram-tools &>/dev/null; then
+    if [[ "$(get_config "enable_zram")" == "true" ]] && apt-cache show zram-tools &>/dev/null; then
         log_verbose "zram-tools is available, adding to install list"
         all_packages="$all_packages zram-tools"
     else
-        log_verbose "zram-tools not available on this system"
+        log_verbose "Not installing zram-tools"
     fi
     
     # Install packages using execute_cmd

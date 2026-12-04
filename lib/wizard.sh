@@ -88,6 +88,9 @@ show_welcome() {
     echo "  • Swap and Zram optimization"
     echo ""
     
+    # A config file means there is nobody to ask
+    [[ -n "${CONFIG_FILE:-}" ]] && return 0
+    
     if prompt_yesno "Continue with configuration?" "y"; then
         return 0
     else

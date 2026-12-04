@@ -294,6 +294,19 @@ test_ssh_connection() {
     return 1
 }
 
+# True when running inside an SSH login. sudo strips the SSH_* variables,
+# so also look for sshd among the parent processes.
+is_ssh_session() {
+    [[ -n "${SSH_CONNECTION:-}${SSH_CLIENT:-}${SSH_TTY:-}" ]] && return 0
+
+    local pid=$$
+    while [[ "$pid" =~ ^[0-9]+$ && "$pid" -gt 1 ]]; do
+        [[ "$(ps -o comm= -p "$pid" 2>/dev/null)" == sshd* ]] && return 0
+        pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
+    done
+    return 1
+}
+
 # Comprehensive pre-flight checks
 preflight_checks() {
     local has_errors=false
@@ -346,7 +359,7 @@ preflight_checks() {
     
     # Check 5: SSH session warning
     print_step "5" "Checking SSH session"
-    if [[ -n "${SSH_CLIENT:-}" ]] || [[ -n "${SSH_TTY:-}" ]]; then
+    if is_ssh_session; then
         log_warn "Connected via SSH - be careful not to lock yourself out!"
         log_warn "Ensure you have console access or alternative connection method"
     else
