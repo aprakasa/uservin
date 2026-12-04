@@ -52,6 +52,18 @@ get_config() {
     esac
 }
 
+# Make prompts read from the terminal when stdin is not one, as in
+# 'wget -qO- .../uservin.sh | sudo bash' where stdin is the script itself
+attach_terminal_input() {
+    [[ -t 0 ]] && return 0
+
+    local tty="${TTY_DEVICE:-/dev/tty}"
+    if ! { : < "$tty"; } 2>/dev/null; then
+        return 1
+    fi
+    exec < "$tty"
+}
+
 # Show welcome banner with ASCII art and feature list
 show_welcome() {
     echo -e "${CYAN}"
@@ -224,8 +236,9 @@ load_config_file() {
     
     # Parse the INI file
     local known_sections="system user ssh security updates performance"
-    local known_keys="system:hostname system:timezone user:username user:ssh_key ssh:port security:enable_ufw security:enable_fail2ban updates:auto_updates performance:swap_size performance:enable_zram performance:enable_bbr"
+    local known_keys="system:hostname system:timezone user:username user:ssh_key ssh:port security:enable_ufw security:enable_fail2ban updates:auto_updates performance:enable_swap performance:swap_size performance:enable_zram performance:enable_bbr"
     local section=""
+    local swap_explicit=false
     while IFS= read -r line || [[ -n "$line" ]]; do
         # Strip inline comments (space + #) but preserve values containing #
         line=$(echo "$line" | sed 's/[[:space:]]#[^"]*$//')
@@ -284,9 +297,17 @@ load_config_file() {
                     CONFIG_ENABLE_AUTO_UPDATES="$value"
                     log_info "  Auto updates: $value"
                     ;;
+                "performance:enable_swap")
+                    CONFIG_ENABLE_SWAP="$value"
+                    swap_explicit=true
+                    log_info "  Swap: $value"
+                    ;;
                 "performance:swap_size")
-                    CONFIG_ENABLE_SWAP="true"
-                    log_info "  Swap: enabled"
+                    # Legacy key: implies swap unless enable_swap is given
+                    if [[ "$swap_explicit" != "true" ]]; then
+                        CONFIG_ENABLE_SWAP="true"
+                        log_info "  Swap: enabled"
+                    fi
                     ;;
                 "performance:enable_zram")
                     CONFIG_ENABLE_ZRAM="$value"

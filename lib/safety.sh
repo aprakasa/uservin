@@ -12,6 +12,7 @@ fi
 # Safety module variables
 BACKUP_DIR=""                    # Backup directory path
 BACKUP_FILES=()                  # Array of backed up files (format: "original|backup")
+CREATED_FILES=()                 # Files that did not exist before setup
 ROLLBACK_NEEDED=false            # Flag for rollback on error
 NONCRITICAL_DEPTH=0              # Depth counter for noncritical() wrapper
 
@@ -87,6 +88,68 @@ backup_file() {
     fi
 }
 
+# Call before writing a file, so that rollback can undo the write:
+# back it up if it exists, otherwise remember to remove it
+protect_file() {
+    local file="$1"
+
+    [[ "$DRY_RUN" == "true" ]] && return 0
+
+    if [[ -e "$file" ]]; then
+        backup_file "$file"
+        return
+    fi
+
+    # Already backed up or recorded means rollback knows what to do
+    local entry
+    for entry in "${BACKUP_FILES[@]}"; do
+        [[ "${entry%|*}" == "$file" ]] && return 0
+    done
+    CREATED_FILES+=("$file")
+}
+
+# Make running services pick up the restored files
+reload_restored_services() {
+    local ssh=false fail2ban=false firewall="" hostname_file=""
+    local entry original
+    for entry in "${BACKUP_FILES[@]}" "${CREATED_FILES[@]}"; do
+        original="${entry%|*}"
+        case "$original" in
+            */ssh/sshd_config) ssh=true ;;
+            */fail2ban/jail.local) fail2ban=true ;;
+            */ufw/ufw.conf) firewall="$original" ;;
+            */etc/hostname) hostname_file="$original" ;;
+        esac
+    done
+
+    if [[ -n "$hostname_file" && -f "$hostname_file" ]]; then
+        hostnamectl set-hostname "$(cat "$hostname_file")" ||
+            log_error "Failed to restore the hostname"
+    fi
+
+    # SSH goes first, so it is back on its old port before the firewall changes
+    if [[ "$ssh" == "true" ]]; then
+        if sshd -t; then
+            systemctl reload ssh || systemctl restart ssh ||
+                log_error "Failed to reload SSH with the restored configuration"
+        else
+            log_error "Restored sshd_config is invalid, SSH not reloaded"
+        fi
+    fi
+
+    if [[ -n "$firewall" ]]; then
+        if grep -q "^ENABLED=yes" "$firewall"; then
+            ufw reload || log_error "Failed to reload UFW"
+        else
+            ufw disable || log_error "Failed to disable UFW"
+        fi
+    fi
+
+    if [[ "$fail2ban" == "true" ]]; then
+        systemctl restart fail2ban || log_error "Failed to restart fail2ban"
+    fi
+}
+
 # Create a restore script in the backup directory
 create_restore_script() {
     if [[ -z "$BACKUP_DIR" ]] || [[ ! -d "$BACKUP_DIR" ]]; then
@@ -140,10 +203,15 @@ EOF
 
     # Add restore commands for each backed up file
     local entry
-    for entry in "${BACKUP_FILES[@]}"; do
+    local i
+    for ((i=${#BACKUP_FILES[@]}-1; i>=0; i--)); do
+        entry="${BACKUP_FILES[$i]}"
         local original="${entry%|*}"
         local backup="${entry#*|}"
-        echo "restore_file \"$original\" \"${backup#$BACKUP_DIR/}\"" >> "$restore_script"
+        printf 'restore_file %q %q\n' "$original" "$backup" >> "$restore_script"
+    done
+    for entry in "${CREATED_FILES[@]}"; do
+        printf 'rm -f -- %q\n' "$entry" >> "$restore_script"
     done
     
     # Add summary at the end
@@ -160,7 +228,7 @@ EOF
 
 # Rollback all changes from backup
 rollback_changes() {
-    if [[ ${#BACKUP_FILES[@]} -eq 0 ]]; then
+    if [[ ${#BACKUP_FILES[@]} -eq 0 && ${#CREATED_FILES[@]} -eq 0 ]]; then
         log_verbose "No files to rollback"
         return 0
     fi
@@ -187,17 +255,24 @@ rollback_changes() {
             
             if cp "$backup" "$original"; then
                 log_verbose "Restored: $original"
-                ((success_count++))
+                success_count=$((success_count + 1))
             else
                 log_error "Failed to restore: $original"
-                ((fail_count++))
+                fail_count=$((fail_count + 1))
             fi
         else
             log_warn "Backup not found: $backup"
-            ((fail_count++))
+            fail_count=$((fail_count + 1))
         fi
     done
     
+    local created
+    for created in "${CREATED_FILES[@]}"; do
+        rm -f -- "$created" || fail_count=$((fail_count + 1))
+    done
+
+    reload_restored_services
+
     log_info "Rollback complete: $success_count restored, $fail_count failed"
     
     if [[ $fail_count -gt 0 ]]; then
@@ -312,6 +387,7 @@ set_rollback_needed() {
 # Check if rollback is needed and perform it
 check_rollback() {
     if [[ "$ROLLBACK_NEEDED" == "true" ]]; then
+        ROLLBACK_NEEDED=false
         rollback_changes
     fi
 }
@@ -322,7 +398,7 @@ cleanup() {
     check_rollback
     
     # Create restore script if there are backups
-    if [[ ${#BACKUP_FILES[@]} -gt 0 ]] && [[ -n "$BACKUP_DIR" ]] && [[ -d "$BACKUP_DIR" ]]; then
+    if [[ $((${#BACKUP_FILES[@]} + ${#CREATED_FILES[@]})) -gt 0 ]] && [[ -n "$BACKUP_DIR" ]] && [[ -d "$BACKUP_DIR" ]]; then
         create_restore_script
     fi
     

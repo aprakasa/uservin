@@ -50,6 +50,9 @@ set_run_paths() {
 update_status() {
     local status="$1"
     local message="${2:-}"
+    # A dry run leaves no status files behind
+    [[ "${DRY_RUN:-false}" == "true" ]] && return 0
+
     local timestamp
     timestamp=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
 
@@ -99,6 +102,8 @@ fork_to_background() {
 }
 
 should_auto_background() {
+    # Only config mode can run detached: the wizard needs the terminal
+    [[ -n "${CONFIG_FILE:-}" ]] && \
     [[ "$NO_BACKGROUND" != "true" ]] && [[ "$DRY_RUN" != "true" ]] && is_interactive_terminal
 }
 

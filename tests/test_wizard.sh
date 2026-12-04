@@ -325,3 +325,33 @@ EOF
     rm -f "$tmp_config"
     CONFIG_FILE=""
 }
+
+# Load a config with the given [performance] lines and print "<swap> <zram>"
+load_performance_config() {
+    local tmp_config
+    tmp_config=$(mktemp)
+    printf '[system]\nhostname = testhost\n[user]\nusername = admin\nssh_key = ssh-ed25519 AAAA t@x\n[performance]\n%b' "$1" > "$tmp_config"
+    timedatectl() { echo "UTC"; }
+    CONFIG_FILE="$tmp_config"
+    CONFIG_TIMEZONE="" CONFIG_ENABLE_SWAP="" CONFIG_ENABLE_ZRAM=""
+    load_config_file >/dev/null 2>&1 || return 1
+    rm -f "$tmp_config"
+    echo "$CONFIG_ENABLE_SWAP $CONFIG_ENABLE_ZRAM"
+}
+
+test_load_config_enable_swap_false() {
+    assert_equals "false true" "$(load_performance_config 'enable_swap = false\n')" || return 1
+}
+
+test_load_config_enable_swap_true() {
+    assert_equals "true false" "$(load_performance_config 'enable_swap = true\nenable_zram = false\n')" || return 1
+}
+
+test_load_config_enable_swap_wins_over_swap_size() {
+    assert_equals "false true" "$(load_performance_config 'enable_swap = false\nswap_size = 2G\n')" || return 1
+    assert_equals "false true" "$(load_performance_config 'swap_size = 2G\nenable_swap = false\n')" || return 1
+}
+
+test_load_config_swap_size_still_enables_swap() {
+    assert_equals "true true" "$(load_performance_config 'swap_size = 2G\n')" || return 1
+}

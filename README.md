@@ -204,7 +204,7 @@ enable_zram = true
 
 ## Background Execution
 
-When run interactively with a config file, uservin auto-backgrounds itself so you can disconnect immediately:
+When run interactively with a config file, uservin auto-backgrounds itself so you can disconnect immediately (the interactive wizard always stays in the foreground):
 
 ```bash
 sudo ./uservin.sh --config config.ini

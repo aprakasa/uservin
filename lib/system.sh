@@ -30,6 +30,11 @@ update_system() {
     print_header "System Update"
     
     # Set non-interactive mode for unattended operation
+    if [[ "$DRY_RUN" == "true" ]]; then
+        echo -e "${YELLOW}[DRY-RUN]${NC} Would set DNS resolvers, then update and upgrade system packages"
+        return 0
+    fi
+
     export DEBIAN_FRONTEND=noninteractive
 
     log_info "Configuring DNS resolvers..."
@@ -151,6 +156,11 @@ upgrade_openssh() {
     
     log_info "OpenSSH $current_version does not support post-quantum key exchange (requires 9.7+)"
     
+    if [[ "$DRY_RUN" == "true" ]]; then
+        echo -e "${YELLOW}[DRY-RUN]${NC} Would upgrade OpenSSH (apt, pre-built .deb, or source compile)"
+        return 0
+    fi
+
     local available_version
     local apt_candidate
     apt_candidate=$(apt-cache policy openssh-server 2>/dev/null | grep Candidate | awk '{print $2}')
@@ -524,10 +534,8 @@ set_hostname() {
     print_header "Hostname Configuration"
     
     # Backup /etc/hosts before modifying
-    if [[ -f "/etc/hosts" ]]; then
-        log_verbose "Backing up /etc/hosts..."
-        backup_file "/etc/hosts" || log_warn "Failed to backup /etc/hosts"
-    fi
+    protect_file /etc/hosts || return 1
+    protect_file /etc/hostname || return 1
     
     # Set hostname using hostnamectl
     if ! execute_cmd "hostnamectl set-hostname '$hostname'" "Setting hostname to $hostname"; then
@@ -548,7 +556,7 @@ set_hostname() {
     if [[ "$DRY_RUN" == "true" ]]; then
         echo -e "${YELLOW}[DRY-RUN]${NC} Would update /etc/hosts with hostname $hostname"
     else
-        cat > /etc/hosts << EOF
+        if ! cat > /etc/hosts << EOF
 127.0.0.1 localhost $hostname
 127.0.1.1 $hostname
 
@@ -557,13 +565,12 @@ set_hostname() {
 ff02::1 ip6-allnodes
 ff02::2 ip6-allrouters
 EOF
-        if [[ $? -eq 0 ]]; then
-            log_success "Hostname set to: $hostname"
-            log_verbose "Updated /etc/hosts with new hostname"
-        else
+        then
             log_error "Failed to update /etc/hosts"
             return 1
         fi
+        log_success "Hostname set to: $hostname"
+        log_verbose "Updated /etc/hosts with new hostname"
     fi
     return 0
 }
