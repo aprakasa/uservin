@@ -22,36 +22,19 @@ Setting up a new Ubuntu server involves the same repetitive steps: update packag
 
 ## How It Works
 
-```mermaid
-flowchart TD
-    A["<b>uservin</b><br/><i>Run with --config or wizard</i>"] --> B{Preflight Checks}
-    B -->|"Ubuntu? Root? Disk? Network?"| C{Backup Config}
-    C --> D["<b>System Setup</b><br/>Hostname · Timezone · apt upgrade<br/>Essential packages"]
-    D --> E{ML-KEM requested<br/>and missing?}
-    E -->|No| F["<b>Security Hardening</b><br/>SSH config · UFW · fail2ban"]
-    E -->|Yes| G{apt has 9.9+?}
-    G -->|Yes| F
-    G -->|No| H{Pre-built .deb?}
-    H -->|Download| F
-    H -->|Not found| I["Source compile 9.9p1"]
-    I --> F
-    F --> J["<b>User Setup</b><br/>Create admin · SSH keys"]
-    J --> K["<b>Performance Tuning</b><br/>BBR · Zram · Swap<br/>Sysctl optimization"]
-    K --> L["<b>Completion Report</b><br/>Summary & next steps"]
+Run it as root, answer the wizard (or pass `--config`), and uservin does the following:
 
-    style A fill:#1a1a2e,color:#fff,stroke:none
-    style B fill:#f0ad4e,color:#000,stroke:none
-    style C fill:#f0ad4e,color:#000,stroke:none
-    style D fill:#0d6efd,color:#fff,stroke:none
-    style E fill:#6c757d,color:#fff,stroke:none
-    style F fill:#dc3545,color:#fff,stroke:none
-    style G fill:#6c757d,color:#fff,stroke:none
-    style H fill:#6c757d,color:#fff,stroke:none
-    style I fill:#6f42c1,color:#fff,stroke:none
-    style J fill:#198754,color:#fff,stroke:none
-    style K fill:#fd7e14,color:#fff,stroke:none
-    style L fill:#20c997,color:#fff,stroke:none
-```
+1. **Check** — root access, Ubuntu version, network and disk space
+2. **Configure** — read your answers from the wizard or the config file
+3. **Update the system** — set DNS resolvers, upgrade packages, install essentials (OpenSSH is replaced only if you ask for ML-KEM)
+4. **Set identity** — hostname and timezone
+5. **Create your admin user** — with sudo access and your SSH key
+6. **Secure the server** — UFW firewall, fail2ban, then SSH hardening
+7. **Tune performance** — sysctl, BBR, and optionally swap and Zram
+8. **Enable automatic security updates** — if requested
+9. **Report** — connection details and next steps
+
+If a critical step fails (steps 3–6, or sysctl tuning), uservin stops and restores the configuration files it changed. Swap, Zram and automatic updates only log a warning.
 
 ## Features
 
