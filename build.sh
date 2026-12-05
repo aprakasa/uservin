@@ -304,7 +304,7 @@ main() {
     
     if ! is_ubuntu_supported; then
         log_error "Ubuntu $ubuntu_version is not supported"
-        log_error "Supported versions: 20.04, 22.04, 24.04, 24.10"
+        log_error "Supported versions: 20.04, 22.04, 24.04, 26.04"
         exit 1
     fi
     

@@ -234,7 +234,7 @@ is_ubuntu_supported() {
     version=$(detect_ubuntu_version)
     
     case "$version" in
-        "20.04"|"22.04"|"24.04"|"24.10") return 0 ;;
+        "20.04"|"22.04"|"24.04"|"26.04") return 0 ;;
         *) return 1 ;;
     esac
 }

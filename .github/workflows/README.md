@@ -62,11 +62,11 @@ Enterprise-grade CI/CD pipeline for the uservin project.
 **Jobs:**
 | Job | Purpose |
 |---|---|
-| `test` | Cross-version Ubuntu testing (20.04/22.04/24.04/24.10) |
+| `test` | Cross-version Ubuntu testing (20.04/22.04/24.04/26.04) |
 | `lint` | ShellCheck validation |
 | `notify` | Auto-create GitHub issues on failure |
 
-**Features:** Failure notification via auto-created issues, Ubuntu 24.10 added to matrix
+**Features:** Failure notification via auto-created issues, Ubuntu 26.04 added to matrix
 
 ### 5. Build OpenSSH .deb (`build-openssh.yml`)
 **Triggers:** Manual dispatch only
