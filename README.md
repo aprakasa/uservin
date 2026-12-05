@@ -8,7 +8,7 @@
   <a href="https://opensource.org/licenses/MIT"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/bash-4.0%2B-blue.svg" alt="Bash 4.0+">
   <img src="https://img.shields.io/badge/platform-Ubuntu%2020.04%20%7C%2022.04%20%7C%2024.04%20%7C%2026.04-E95420.svg" alt="Platform">
-  <img src="https://img.shields.io/badge/tests-154%20passing-brightgreen.svg" alt="Tests">
+  <img src="https://img.shields.io/badge/tests-156%20passing-brightgreen.svg" alt="Tests">
   <a href="https://github.com/aprakasa/uservin/actions"><img src="https://github.com/aprakasa/uservin/workflows/PR%20Checks/badge.svg" alt="CI"></a>
   <img src="https://img.shields.io/badge/post--quantum-sntrup761%20%7C%20ML--KEM%20optional-purple.svg" alt="Post-Quantum">
   <img src="https://img.shields.io/github/v/release/aprakasa/uservin?display_name=tag" alt="Release">
@@ -246,7 +246,7 @@ uservin/
 │   ├── performance.sh      # BBR, Zram, swap
 │   ├── background.sh       # Auto-background execution
 │   └── report.sh           # Setup orchestration, completion report
-├── tests/                  # Test suite (154 tests)
+├── tests/                  # Test suite (156 tests)
 ├── .github/workflows/      # CI/CD
 │   ├── build-openssh.yml   # Build pre-compiled OpenSSH .deb
 │   ├── pr-checks.yml       # PR validation
@@ -263,7 +263,7 @@ uservin/
 
 ```bash
 make build    # Bundle lib/ files into uservin.sh
-make test     # Run 154 tests
+make test     # Run 156 tests
 make lint     # Run shellcheck
 make clean    # Remove generated files
 ```

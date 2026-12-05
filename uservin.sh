@@ -2257,7 +2257,7 @@ configure_fail2ban() {
         return 1
     fi
 
-    local jail_local="/etc/fail2ban/jail.local"
+    local jail_local="${FAIL2BAN_JAIL:-/etc/fail2ban/jail.local}"
     
     # Backup existing jail.local if it exists
     protect_file "$jail_local" || return 1
@@ -2292,8 +2292,10 @@ action = %(action_)s
 [sshd]
 enabled = true
 port = $ssh_port
-filter = sshd
-mode = aggressive
+# OpenSSH 9.8+ logs logins as "sshd-session", under ssh.service. The stock
+# filter on older Ubuntu releases sees neither.
+filter = sshd[mode=aggressive, _daemon="sshd(?:-session)?"]
+journalmatch = _SYSTEMD_UNIT=ssh.service + _COMM=sshd + _COMM=sshd-session
 logpath = %(sshd_log)s
 backend = systemd
 
