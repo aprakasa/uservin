@@ -148,10 +148,18 @@ jobs:
       - name: Generate changelog
         id: changelog
         run: |
-          PREVIOUS_TAG=$(git tag --sort=-version:refname | head -2 | tail -1)
+          TAG="${{ needs.verify.outputs.version }}"
+          # A final release is compared with the last final release, so that
+          # release candidates do not hide changes. A candidate is compared
+          # with whatever came before it.
+          EXCLUDE=()
+          if [[ "${{ needs.verify.outputs.prerelease }}" != "true" ]]; then
+            EXCLUDE=(--exclude '*-*')
+          fi
+          PREVIOUS_TAG=$(git describe --tags --abbrev=0 --match 'v*' "${EXCLUDE[@]}" "${TAG}^" 2>/dev/null || true)
           if [[ -n "${PREVIOUS_TAG}" ]]; then
-            echo "Comparing ${PREVIOUS_TAG}..${{ needs.verify.outputs.version }}"
-            CHANGES=$(git log "${PREVIOUS_TAG}..HEAD" --pretty=format:"- %s (%h)" --no-merges 2>/dev/null || echo "- Initial release")
+            echo "Comparing ${PREVIOUS_TAG}..${TAG}"
+            CHANGES=$(git log "${PREVIOUS_TAG}..${TAG}" --pretty=format:"- %s (%h)" --no-merges)
           else
             CHANGES=$(git log --pretty=format:"- %s (%h)" --no-merges | head -50)
           fi

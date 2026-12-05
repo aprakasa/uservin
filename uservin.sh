@@ -9,7 +9,7 @@
 set -euo pipefail
 
 # Script version
-readonly SCRIPT_VERSION="1.1.0"
+readonly SCRIPT_VERSION="1.1.1"
 
 # Configuration file path (can be overridden with --config)
 CONFIG_FILE=""
@@ -1348,7 +1348,17 @@ readonly OPENSSH_SHA256="b343fbcdbff87f15b1986e6e15d6d4fc9a7d36066be6b7fb507087b
 
 # GitHub repo for pre-built OpenSSH .deb packages
 readonly OPENSSH_DEB_REPO="aprakasa/uservin"
-readonly OPENSSH_DEB_SHA256="b5a0e82cae8b3dfc7f134a1e6f4c6ff9e4c00e44a4b87a8ed3e1f6f0a5c7d9e1"
+
+# SHA256 of each published .deb. It is pinned here because a checksum downloaded
+# from the same release proves nothing about who put the file there.
+# Update this after rebuilding with .github/workflows/build-openssh.yml.
+get_openssh_deb_sha256() {
+    case "$1" in
+        openssh-9.9p1-ubuntu24.04-amd64.deb)
+            echo "3b86789d0ac50f9e5075ce2df3faec7e4d6add2c5a0f4342fbeb28af3e17b1b8" ;;
+        *) return 1 ;;
+    esac
+}
 
 # update_system() - Update system packages
 # Performs full system update including:
@@ -1714,47 +1724,46 @@ download_openssh_deb() {
     deb_url=$(get_openssh_deb_url)
     local deb_file
     deb_file=$(get_openssh_deb_filename)
-    local tmp_deb="/tmp/${deb_file}"
-    local extract_dir="/tmp/openssh-deb"
-    local sha256_url="${deb_url}.sha256"
 
     log_info "Trying pre-built OpenSSH package from GitHub Releases..."
     print_header "OpenSSH Pre-built Package"
 
+    local expected_sha256
+    if ! expected_sha256=$(get_openssh_deb_sha256 "$deb_file"); then
+        log_info "No verified package for this system ($deb_file)"
+        return 1
+    fi
+
+    # A private directory: fixed names under /tmp could be planted by another user
+    local work_dir
+    work_dir=$(mktemp -d "${TMPDIR:-/tmp}/openssh-deb.XXXXXX") || return 1
+    local tmp_deb="$work_dir/$deb_file"
+    local extract_dir="$work_dir/root"
+
     if ! execute_cmd "curl -fSL -o $tmp_deb $deb_url" "Downloading OpenSSH .deb package"; then
         log_verbose "Pre-built package not available at $deb_url"
-        rm -f "$tmp_deb"
+        rm -rf "$work_dir"
         return 1
     fi
 
     log_verbose "Verifying .deb SHA256 checksum..."
-    local sha256_file="${tmp_deb}.sha256"
-    if curl -fSL -o "$sha256_file" "$sha256_url" 2>/dev/null && [[ -s "$sha256_file" ]]; then
-        local expected_deb_sha256
-        expected_deb_sha256=$(awk '{print $1}' "$sha256_file")
-        local actual_deb_sha256
-        actual_deb_sha256=$(sha256sum "$tmp_deb" | awk '{print $1}')
-        if [[ "$actual_deb_sha256" != "$expected_deb_sha256" ]]; then
-            log_error "SHA256 checksum mismatch for $deb_file"
-            log_error "Expected: $expected_deb_sha256"
-            log_error "Got:      $actual_deb_sha256"
-            rm -f "$tmp_deb" "$sha256_file"
-            return 1
-        fi
-        log_verbose "SHA256 checksum verified"
-    else
-        log_warn "No SHA256 checksum file available for $deb_file — skipping integrity verification"
-        rm -f "$sha256_file"
+    local actual_sha256
+    actual_sha256=$(sha256sum "$tmp_deb" | awk '{print $1}')
+    if [[ "$actual_sha256" != "$expected_sha256" ]]; then
+        log_error "SHA256 checksum mismatch for $deb_file"
+        log_error "Expected: $expected_sha256"
+        log_error "Got:      $actual_sha256"
+        rm -rf "$work_dir"
+        return 1
     fi
+    log_verbose "SHA256 checksum verified"
 
     log_info "Extracting OpenSSH binaries from package..."
-    rm -rf "$extract_dir"
     mkdir -p "$extract_dir"
 
     if ! execute_cmd "dpkg-deb -x $tmp_deb $extract_dir" "Extracting .deb contents"; then
         log_error "Failed to extract .deb package"
-        rm -f "$tmp_deb"
-        rm -rf "$extract_dir"
+        rm -rf "$work_dir"
         return 1
     fi
 
@@ -1790,13 +1799,11 @@ download_openssh_deb() {
 
     if ! install_openssh_binaries; then
         log_warn "Failed to install OpenSSH binaries to system paths"
-        rm -f "$tmp_deb"
-        rm -rf "$extract_dir"
+        rm -rf "$work_dir"
         return 1
     fi
 
-    rm -f "$tmp_deb"
-    rm -rf "$extract_dir"
+    rm -rf "$work_dir"
 
     local new_version
     new_version=$(ssh -V 2>&1 | grep -oP 'OpenSSH_\K[0-9]+\.[0-9]+' || echo "unknown")

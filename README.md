@@ -8,7 +8,7 @@
   <a href="https://opensource.org/licenses/MIT"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/bash-4.0%2B-blue.svg" alt="Bash 4.0+">
   <img src="https://img.shields.io/badge/platform-Ubuntu%2020.04%20%7C%2022.04%20%7C%2024.04%20%7C%2026.04-E95420.svg" alt="Platform">
-  <img src="https://img.shields.io/badge/tests-150%20passing-brightgreen.svg" alt="Tests">
+  <img src="https://img.shields.io/badge/tests-154%20passing-brightgreen.svg" alt="Tests">
   <a href="https://github.com/aprakasa/uservin/actions"><img src="https://github.com/aprakasa/uservin/workflows/PR%20Checks/badge.svg" alt="CI"></a>
   <img src="https://img.shields.io/badge/post--quantum-sntrup761%20%7C%20ML--KEM%20optional-purple.svg" alt="Post-Quantum">
   <img src="https://img.shields.io/github/v/release/aprakasa/uservin?display_name=tag" alt="Release">
@@ -44,7 +44,7 @@ If a critical step fails (steps 3–6, or sysctl tuning), uservin stops and rest
 - **Interactive Wizard** — Step-by-step configuration with sensible defaults
 - **Config File Support** — Non-interactive setup via INI config file
 - **SSH Hardening** — Key-only auth, custom port, disabled root login, strengthened ciphers
-- **UFW Firewall** — Configured with SSH port and sensible defaults
+- **UFW Firewall** — Configured with SSH port and sensible defaults ([resets existing rules](#safety-features))
 - **fail2ban** — Intrusion prevention out of the box
 - **Safety Features** — Dry-run mode, automatic backups, rollback on failure
 - **Performance Tuning** — BBR congestion control, Zram, sysctl optimization
@@ -70,7 +70,7 @@ By default uservin keeps Ubuntu's OpenSSH, so security patches keep arriving thr
 Set `enable_mlkem = true` under `[ssh]`, or answer yes in the wizard, to get `mlkem768x25519-sha256`. If your OpenSSH lacks it, uservin installs a newer one:
 
 1. **apt** — if the system repository has OpenSSH 9.9+
-2. **Pre-built `.deb`** — from [GitHub Releases](https://github.com/aprakasa/uservin/releases/tag/openssh-9.9p1-ubuntu24.04), extracted with `dpkg-deb -x`
+2. **Pre-built `.deb`** — from [GitHub Releases](https://github.com/aprakasa/uservin/releases/tag/openssh-9.9p1-ubuntu24.04), used only if its SHA256 matches the one pinned in uservin (currently 24.04 amd64), extracted with `dpkg-deb -x`
 3. **Source compile** — OpenSSH 9.9p1, SHA256 verified, built with `--prefix=/usr/local` and copied over the system binaries
 
 **Trade-off:** a build from step 2 or 3 is **not patched by `apt`**, and a later package upgrade may overwrite it. You are responsible for keeping it up to date.
@@ -229,6 +229,8 @@ nohup ./uservin.sh --config config.ini --no-background > /tmp/uservin-output.log
 - **Rollback** — Automatic rollback on critical failures; trap-based cleanup on interruption
 - **Dry-run mode** — Preview all changes without applying them
 
+> **Warning: existing firewall rules are removed.** uservin runs `ufw reset`, then allows only SSH (the new port and the ones SSH is currently using). Rules for web servers, databases or VPNs are lost and those services become unreachable until you add them again. Save them first with `sudo ufw show added`, then re-add what you need, for example `sudo ufw allow 443/tcp`. Copies of the previous rule files are kept in `/root/uservin-backups/`.
+
 ## Project Structure
 
 ```
@@ -244,7 +246,7 @@ uservin/
 │   ├── performance.sh      # BBR, Zram, swap
 │   ├── background.sh       # Auto-background execution
 │   └── report.sh           # Setup orchestration, completion report
-├── tests/                  # Test suite (150 tests)
+├── tests/                  # Test suite (154 tests)
 ├── .github/workflows/      # CI/CD
 │   ├── build-openssh.yml   # Build pre-compiled OpenSSH .deb
 │   ├── pr-checks.yml       # PR validation
@@ -261,7 +263,7 @@ uservin/
 
 ```bash
 make build    # Bundle lib/ files into uservin.sh
-make test     # Run 150 tests
+make test     # Run 154 tests
 make lint     # Run shellcheck
 make clean    # Remove generated files
 ```
