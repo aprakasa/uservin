@@ -145,3 +145,15 @@ test_check_root() {
         assert_false "check_root" "check_root should return false when not running as root"
     fi
 }
+
+test_supported_ubuntu_versions() {
+    local release
+    for release in 20.04 22.04 24.04 26.04; do
+        detect_ubuntu_version() { echo "$release"; }
+        is_ubuntu_supported || { echo "$release should be supported"; return 1; }
+    done
+    for release in 18.04 24.10 25.10; do
+        detect_ubuntu_version() { echo "$release"; }
+        ! is_ubuntu_supported || { echo "$release should not be supported"; return 1; }
+    done
+}

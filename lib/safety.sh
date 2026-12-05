@@ -331,7 +331,7 @@ preflight_checks() {
         if is_ubuntu_supported; then
             log_success "Ubuntu version is supported"
         else
-            log_warn "Ubuntu $ubuntu_version may not be fully supported (tested on 20.04, 22.04, 24.04, 24.10)"
+            log_warn "Ubuntu $ubuntu_version may not be fully supported (supported: 20.04, 22.04, 24.04, 26.04)"
         fi
     else
         log_warn "Could not detect Ubuntu version"
